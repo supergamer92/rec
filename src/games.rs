@@ -6,6 +6,8 @@
 //! the game is focused, and every rule here was worked out and checked on real clips:
 //! - Valorant: your own kill-feed rows (top right) are the only ones with a gold edge.
 //! - Marvel Rivals: your own kill-feed rows are the only ones on a white plate.
+//! - Deadlock: a red "KILL" medallion pops up above the crosshair for your kills
+//!   (assists say "ASSIST" in yellow and don't count).
 //! - Fortnite: "ELIMINATION!" over a pink name plate under the crosshair (a knock
 //!   says "KNOCKED!" on a gold one). Read with Windows' text recognition, only
 //!   when the pink is there.
@@ -21,6 +23,7 @@ pub enum Title {
     Valorant,
     Rivals,
     Fortnite,
+    Deadlock,
     Cs2,
 }
 
@@ -33,6 +36,7 @@ impl Title {
             "valorant-win64-shipping" => Title::Valorant,
             "marvel-win64-shipping" | "marvelrivals" => Title::Rivals,
             "fortniteclient-win64-shipping" => Title::Fortnite,
+            "deadlock" | "project8" => Title::Deadlock,
             "cs2" => Title::Cs2,
             _ => return None,
         })
@@ -40,7 +44,7 @@ impl Title {
 
     /// The game called `name()`.
     pub fn from_name(name: &str) -> Option<Title> {
-        [Title::Siege, Title::Valorant, Title::Rivals, Title::Fortnite, Title::Cs2].into_iter().find(|t| t.name() == name)
+        [Title::Siege, Title::Valorant, Title::Rivals, Title::Fortnite, Title::Deadlock, Title::Cs2].into_iter().find(|t| t.name() == name)
     }
 
     pub fn name(self) -> &'static str {
@@ -49,6 +53,7 @@ impl Title {
             Title::Valorant => "Valorant",
             Title::Rivals => "Marvel Rivals",
             Title::Fortnite => "Fortnite",
+            Title::Deadlock => "Deadlock",
             Title::Cs2 => "Counter-Strike 2",
         }
     }
@@ -67,7 +72,7 @@ impl Title {
             // The game says when a round ends (`cs2`); this is the fallback.
             Title::Cs2 => (s(40), s(160)),
             // No rounds: one fight.
-            Title::Rivals | Title::Fortnite => (s(20), s(120)),
+            Title::Rivals | Title::Fortnite | Title::Deadlock => (s(20), s(120)),
         }
     }
 
@@ -77,6 +82,7 @@ impl Title {
             Title::Valorant => Some(Box::new(Valorant::default())),
             Title::Rivals => Some(Box::new(Rivals::default())),
             Title::Fortnite => Some(Box::new(Fortnite::default())),
+            Title::Deadlock => Some(Box::new(Deadlock::default())),
             Title::Siege | Title::Cs2 => None,
         }
     }
@@ -523,6 +529,255 @@ impl Watch for Fortnite {
     }
 }
 
+// ---------------------------------------------------------------------------------
+// Deadlock
+
+/// Deadlock pops a red round medallion just above the crosshair when you get a hero
+/// kill or an assist: "KILL" in orange-red or "ASSIST" in yellow, over the souls you
+/// got in teal. It settles at ~0.08 H across in ~0.3 s and stays ~4.3 s; more in that
+/// time line up side by side. Teammates' kills and creeps never show one. Found by
+/// shape and colour (a filled red disc of the right size with lettering and teal in
+/// it, which red scenery and status portraits don't have). Counted by how many kill
+/// medallions are on screen (steady for three looks): more than the kills of the
+/// last few seconds means new ones. One hidden by a menu and back isn't new.
+#[derive(Default)]
+pub struct Deadlock {
+    /// When each kill still on screen was counted.
+    kills: Vec<f32>,
+    /// Kill medallions in the last three looks.
+    recent: std::collections::VecDeque<usize>,
+    /// Looks in a row with fewer on screen than `kills`.
+    low: u32,
+}
+
+/// One medallion in a look: where (from the screen centre, in game heights) and whether it's a kill.
+#[derive(Debug, Clone, Copy)]
+pub struct Badge {
+    pub x: f32,
+    pub kill: bool,
+}
+
+impl Deadlock {
+    const EXPIRE: f32 = 4.4;
+    const MAX_AGE: f32 = 5.2;
+
+    fn red_level(r: i32, g: i32, b: i32) -> u8 {
+        if r >= 50 && g * 22 <= r * 10 && b * 2 <= r {
+            if g * 8 <= r && b * 6 <= r { 2 } else { 1 }
+        } else {
+            0
+        }
+    }
+
+    /// 1 orange-red letters, 2 white, 3 teal, 4 yellow, 0 other.
+    fn text_class(r: i32, g: i32, b: i32) -> usize {
+        if r >= 170 && r * 12 <= g * 100 && g * 2 <= r && b <= g {
+            1
+        } else if r >= 185 && g >= 185 && b >= 170 && r.max(g).max(b) - r.min(g).min(b) <= 45 {
+            2
+        } else if g >= 140 && b >= 100 && g - r >= 40 && r <= 200 {
+            3
+        } else if r >= 185 && g >= 140 && b <= 110 && r - b >= 110 && g - b >= 70 && g <= r {
+            4
+        } else {
+            0
+        }
+    }
+
+    /// The medallions in one look. `rgb`: the area at a scale where the game is `s`
+    /// pixels tall (about 720), 3 bytes a pixel.
+    pub fn badges(rgb: &[u8], w: usize, h: usize, s: f32) -> Vec<Badge> {
+        let px = |x: usize, y: usize| {
+            let i = (y * w + x) * 3;
+            (rgb[i] as i32, rgb[i + 1] as i32, rgb[i + 2] as i32)
+        };
+        // Red, pooled 2x2 (max), then dilated 3x3 so a disc's rim and body connect.
+        let (hw, hh) = (w / 2, h / 2);
+        let mut m = vec![0u8; hw * hh];
+        for y in 0..hh {
+            for x in 0..hw {
+                let l = |dx, dy| {
+                    let (r, g, b) = px(2 * x + dx, 2 * y + dy);
+                    Self::red_level(r, g, b)
+                };
+                m[y * hw + x] = l(0, 0).max(l(1, 0)).max(l(0, 1)).max(l(1, 1));
+            }
+        }
+        let mut dil = vec![false; hw * hh];
+        for y in 0..hh {
+            for x in 0..hw {
+                if m[y * hw + x] >= 2 {
+                    for yy in y.saturating_sub(1)..(y + 2).min(hh) {
+                        for xx in x.saturating_sub(1)..(x + 2).min(hw) {
+                            dil[yy * hw + xx] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let hs = s / 2.0;
+        let mut seen = vec![false; hw * hh];
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        for st in 0..hw * hh {
+            if m[st] < 2 || seen[st] {
+                continue;
+            }
+            seen[st] = true;
+            stack.push(st);
+            let (mut cnt, mut strong) = (0usize, 0usize);
+            let (mut minx, mut maxx, mut miny, mut maxy) = (hw, 0, hh, 0);
+            while let Some(p) = stack.pop() {
+                let (y, x) = (p / hw, p % hw);
+                if m[p] > 0 {
+                    cnt += 1;
+                    strong += (m[p] == 2) as usize;
+                    minx = minx.min(x);
+                    maxx = maxx.max(x);
+                    miny = miny.min(y);
+                    maxy = maxy.max(y);
+                }
+                let mut go = |q: usize| {
+                    if dil[q] && !seen[q] {
+                        seen[q] = true;
+                        stack.push(q);
+                    }
+                };
+                if x > 0 {
+                    go(p - 1);
+                }
+                if x + 1 < hw {
+                    go(p + 1);
+                }
+                if y > 0 {
+                    go(p - hw);
+                }
+                if y + 1 < hh {
+                    go(p + hw);
+                }
+            }
+            if (cnt as f32) < 0.0010 * hs * hs || cnt == 0 {
+                continue;
+            }
+            let (bw, bh) = ((maxx - minx + 1) as f32, (maxy - miny + 1) as f32);
+            let size = 0.045 * hs..=0.12 * hs;
+            if !size.contains(&bw) || !size.contains(&bh) || !(0.70..=1.45).contains(&(bw / bh)) {
+                continue;
+            }
+            if (cnt as f32) < 0.30 * bw * bh || (strong as f32) < 0.45 * cnt as f32 {
+                continue;
+            }
+            // The lettering, in the middle 80% of the disc.
+            let d = (bw * 2.0) as usize;
+            let (x0, x1) = (minx * 2 + d / 10, ((maxx + 1) * 2).saturating_sub(d / 10));
+            let (y0, y1) = (miny * 2, ((maxy + 1) * 2).min(h));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let rows: Vec<[usize; 5]> = (y0..y1)
+                .map(|y| {
+                    let mut c = [0usize; 5];
+                    for x in x0..x1 {
+                        let (r, g, b) = px(x, y);
+                        c[Self::text_class(r, g, b)] += 1;
+                    }
+                    c
+                })
+                .collect();
+            let nx = x1 - x0;
+            let k = (d * 11 / 100).max(3);
+            let best = (0..rows.len().saturating_sub(k) + 1)
+                .map(|i| rows[i..(i + k).min(rows.len())].iter().map(|c| c[1] + c[4]).sum::<usize>())
+                .max()
+                .unwrap_or(0);
+            if (best as f32) < 0.10 * (nx * k) as f32 {
+                continue;
+            }
+            let area = (nx * rows.len()) as f32;
+            let share = |c: usize| rows.iter().map(|r| r[c]).sum::<usize>() as f32 / area;
+            // The souls you got, in teal: every medallion on the current HUD has them,
+            // red lookalikes don't.
+            if share(3) < 0.006 || share(3) < share(2) * 0.5 {
+                continue;
+            }
+            // Yellow letters only in "ASSIST".
+            let kill = share(4) < 0.012;
+            let centre = (minx + maxx + 1) as f32; // in full-size pixels
+            out.push(Badge { x: (centre - w as f32 / 2.0) / s, kill });
+        }
+        out
+    }
+
+    /// One look's medallions -> new kills.
+    pub fn step(&mut self, t: f32, badges: &[Badge]) -> u32 {
+        self.recent.push_back(badges.iter().filter(|b| b.kill).count());
+        if self.recent.len() > 3 {
+            self.recent.pop_front();
+        }
+        let k = if self.recent.len() == 3 { self.recent.iter().copied().min().unwrap_or(0) } else { 0 };
+        self.kills.retain(|&at| t - at <= Self::MAX_AGE);
+        if k < self.kills.len() {
+            // Fewer than we counted: hidden (scoreboard, shop) or gone. Ones old
+            // enough to have faded are gone, so a new kill in their place counts.
+            self.low += 1;
+            if self.low >= 2 {
+                while self.kills.len() > k && self.kills.first().is_some_and(|&at| t - at >= Self::EXPIRE - 0.9) {
+                    self.kills.remove(0);
+                }
+            }
+        } else {
+            self.low = 0;
+        }
+        let new = k.saturating_sub(self.kills.len());
+        self.kills.extend(std::iter::repeat_n(t, new));
+        new as u32
+    }
+}
+
+impl Watch for Deadlock {
+    fn area(&self, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        let hf = h as f32;
+        let x = even(w as f32 / 2.0 - 0.45 * hf).max(0);
+        (x, even(0.18 * hf), even(0.90 * hf).min((w - x) / 2 * 2), even(0.20 * hf))
+    }
+
+    fn fps(&self) -> u32 {
+        5
+    }
+
+    fn look(&mut self, bgra: &[u8], w: usize, h: usize, game_h: f32, t: f32) -> u32 {
+        // Work at about 720 lines (half size at 1440p): box-average `f`x`f` blocks.
+        let f = ((game_h / 720.0) as usize).max(1);
+        let (ww, wh) = (w / f / 2 * 2, h / f / 2 * 2);
+        let mut small = vec![0u8; ww * wh * 3];
+        let n = (f * f) as u32;
+        for y in 0..wh {
+            for x in 0..ww {
+                let mut acc = [0u32; 3];
+                for dy in 0..f {
+                    for dx in 0..f {
+                        let i = ((y * f + dy) * w + x * f + dx) * 4;
+                        acc[0] += bgra[i + 2] as u32;
+                        acc[1] += bgra[i + 1] as u32;
+                        acc[2] += bgra[i] as u32;
+                    }
+                }
+                let o = (y * ww + x) * 3;
+                small[o] = (acc[0] / n) as u8;
+                small[o + 1] = (acc[1] / n) as u8;
+                small[o + 2] = (acc[2] / n) as u8;
+            }
+        }
+        let badges = Self::badges(&small, ww, wh, game_h / f as f32);
+        let n = self.step(t, &badges);
+        if cfg!(debug_assertions) && std::env::var_os("REC_DEBUG_DL").is_some() && !badges.is_empty() {
+            let seen: Vec<String> = badges.iter().map(|b| format!("{}{:+.2}", if b.kill { "kill" } else { "assist" }, b.x)).collect();
+            eprintln!("  {t:5.1} {seen:?} -> {n}");
+        }
+        n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,6 +806,72 @@ mod tests {
         assert_eq!(Fortnite::judge(&s(&["ENEMY TEAM WIPED!"])), None);
         assert_eq!(Fortnite::judge(&s(&["+150 ELIMINATION ASSISTED"])), None);
         assert_eq!(Fortnite::judge(&s(&["Storm shrinking"])), None);
+    }
+
+    #[test]
+    fn deadlock_counts_each_kill_medallion_once() {
+        let b = |x: f32, kill: bool| Badge { x, kill };
+        let mut d = Deadlock::default();
+        assert_eq!(d.step(0.0, &[b(0.0, true)]), 0); // needs a few looks
+        assert_eq!(d.step(0.2, &[b(0.0, true)]), 0);
+        assert_eq!(d.step(0.4, &[b(0.0, true)]), 1);
+        assert_eq!(d.step(0.6, &[b(0.0, true)]), 0);
+        // A second one: the row re-centres.
+        assert_eq!(d.step(1.0, &[b(-0.05, true), b(0.06, true)]), 0);
+        assert_eq!(d.step(1.2, &[b(-0.05, true), b(0.06, true)]), 0);
+        assert_eq!(d.step(1.4, &[b(-0.05, true), b(0.06, true)]), 1);
+        // The scoreboard hides them, then they're back: not new.
+        for t in [1.6, 1.8] {
+            assert_eq!(d.step(t, &[]), 0);
+        }
+        for t in [2.0, 2.2, 2.4] {
+            assert_eq!(d.step(t, &[b(-0.05, true), b(0.06, true)]), 0);
+        }
+        // An assist isn't a kill; a kill next to it is, even if the two swap places
+        // for a look as the row re-centres.
+        let mut d = Deadlock::default();
+        for t in [0.0, 0.2, 0.4] {
+            assert_eq!(d.step(t, &[b(0.0, false)]), 0);
+        }
+        let mut kills = 0;
+        for t in [1.0, 1.2, 1.4, 1.6, 1.8] {
+            kills += d.step(t, &[b(-0.055, false), b(0.055, true)]);
+        }
+        assert_eq!(kills, 1);
+    }
+
+    #[test]
+    fn deadlock_finds_a_kill_medallion_but_not_a_red_wall() {
+        // A 720-line picture: a red disc with orange "KILL" letters and teal souls.
+        let (w, h) = (648usize, 144usize);
+        let mut img = vec![30u8; w * h * 3];
+        let (cx, cy, r) = (324.0f32, 72.0f32, 28.0f32);
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                if dx * dx + dy * dy <= r * r {
+                    let c: [u8; 3] = if (y as f32 - (cy - 8.0)).abs() < 4.0 && dx.abs() < 16.0 && x % 3 != 0 {
+                        [235, 70, 20] // KILL
+                    } else if (y as f32 - (cy + 8.0)).abs() < 3.0 && dx.abs() < 10.0 && x % 3 == 0 {
+                        [60, 210, 190] // souls
+                    } else {
+                        [170, 8, 10]
+                    };
+                    img[(y * w + x) * 3..][..3].copy_from_slice(&c);
+                }
+            }
+        }
+        let found = Deadlock::badges(&img, w, h, 720.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].kill && found[0].x.abs() < 0.01);
+        // A plain red wall the same size (no letters, no souls).
+        let mut wall = vec![30u8; w * h * 3];
+        for y in 40..100 {
+            for x in 300..356 {
+                wall[(y * w + x) * 3..][..3].copy_from_slice(&[170, 8, 10]);
+            }
+        }
+        assert!(Deadlock::badges(&wall, w, h, 720.0).is_empty());
     }
 
     #[test]

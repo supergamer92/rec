@@ -1846,7 +1846,7 @@ const SECTIONS = () => [
     { key: 'audio_offset_ms', label: 'Audio Offset', desc: 'Use if audio is out of sync.', type: 'range', min: -500, max: 500, step: 10, fmt: v => (v > 0 ? '+' : '') + v + ' ms' },
   ]},
   { title: 'Auto Clips', rows: [
-    { key: 'auto_clip', label: 'Clip My Kills', desc: 'Siege, Valorant, Marvel Rivals, Fortnite and Counter-Strike 2. Saves the round (or the fight) by itself when you get enough kills in it.', type: 'toggle' },
+    { key: 'auto_clip', label: 'Clip My Kills', desc: 'Siege, Valorant, Marvel Rivals, Fortnite, Deadlock and Counter-Strike 2. Saves the round (or the fight) by itself when you get enough kills in it.', type: 'toggle' },
     { key: 'auto_clip_min_kills', label: 'Save a Round or Fight With', type: 'select', options: [[1, 'Every Kill'], [2, '2+ Kills'], [3, '3+ Kills'], [4, '4+ Kills'], [5, 'An Ace']], when: c => c.auto_clip },
     { key: 'auto_clip_before', label: 'Before First Kill', type: 'range', min: 3, max: 30, step: 1, fmt: v => v + 's', when: c => c.auto_clip },
     { key: 'auto_clip_after', label: 'After Last Kill', type: 'range', min: 1, max: 10, step: 1, fmt: v => v + 's', when: c => c.auto_clip },
@@ -2081,7 +2081,7 @@ const OB_MARK = `<svg class="ob-mark" viewBox="0 0 16 16" aria-hidden="true">
   <rect class="ob-dot" x="7" y="7" width="2" height="2" fill="#ff453a"/></svg>`;
 const OB = { i: 0, choices: {}, cfg: null };
 const OB_CHOICES = [
-  { key: 'auto_clip', label: 'Clip My Kills', desc: 'Siege, Valorant, Marvel Rivals, Fortnite and Counter-Strike 2. Saves the round when you get 2+ kills.' },
+  { key: 'auto_clip', label: 'Clip My Kills', desc: 'Siege, Valorant, Marvel Rivals, Fortnite, Deadlock and Counter-Strike 2. Saves the round (or the fight) when you get 2+ kills.' },
   { key: 'sound', label: 'Sounds', desc: 'A soft chime when you clip.' },
   { key: 'autostart', label: 'Start with Windows', desc: 'Rec waits in the tray, ready.' },
 ];

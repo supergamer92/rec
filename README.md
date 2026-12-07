@@ -27,6 +27,7 @@ Measured on an RTX 4060 at 1440p60 with system audio: rec ~0.03% CPU / 18 MB, ff
 - **Valorant:** your kill-feed rows (the gold-edged ones)
 - **Marvel Rivals:** your kill-feed rows (the white ones)
 - **Fortnite:** the "ELIMINATION!" banner (knocks, assists and team wipes don't count)
+- **Deadlock:** the red "KILL" medallion over the crosshair (assists don't count)
 - **Counter-Strike 2:** straight from the game (Valve's game state integration; Rec adds its config file to CS2's cfg folder)
 - Screen-watched games are looked at only while they're focused: one small area, a few times a second
 
