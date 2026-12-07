@@ -21,9 +21,14 @@ Measured on an RTX 4060 at 1440p60 with system audio: rec ~0.03% CPU / 18 MB, ff
 - In-game pop-up, hidden from capture so it never shows up in clips
 - `rec.exe --save` saves a clip and `rec.exe --record` starts/stops recording, for Stream Deck, macro keys and scripts
 
-**Rainbow Six Siege**
-- **Auto clips:** saves the whole round by itself when you get enough kills in it (2+ by default). Kills are double-checked (red hit marker, +100 in the score feed, the "Kill" label, and a new row in the kill feed). Nothing runs when Siege isn't focused.
-- **Kill markers** on every clip and recording's timeline; hover previews start at the first kill
+**Kill clips** (Clip My Kills)
+- Saves the round (or, in games without rounds, the fight) by itself when you get enough kills in it (2+ by default), with kill markers on every clip and recording's timeline; hover previews start at the first kill
+- **Rainbow Six Siege:** kills are double-checked (red hit marker, +100 in the score feed, the "Kill" label, and a new row in the kill feed)
+- **Valorant:** your kill-feed rows (the gold-edged ones)
+- **Marvel Rivals:** your kill-feed rows (the white ones)
+- **Fortnite:** the "ELIMINATION!" banner (knocks, assists and team wipes don't count)
+- **Counter-Strike 2:** straight from the game (Valve's game state integration; Rec adds its config file to CS2's cfg folder)
+- Screen-watched games are looked at only while they're focused: one small area, a few times a second
 
 **Clips window** (tray icon → left-click)
 - Grid with thumbnails and hover previews, filter by game, Kills and Starred views, search, sort
@@ -54,7 +59,7 @@ Clips go to `%USERPROFILE%\Videos\Rec`. Settings are in `%APPDATA%\Rec\config.to
 - `audio.rs`: WASAPI loopback, plus a clock-driven feeder that pads silence so A/V stays in sync
 - `sounds.rs`: embedded sound effects, played from memory with PlaySound
 - `monitor.rs`: Hear My Mic (live mic playback + level meter)
-- `autoclip.rs`, `killfeed.rs`: Siege kill detection and round clips
+- `autoclip.rs`: kill clips (rounds and fights); `games.rs`: which games and how each one's kills are spotted; `killfeed.rs`: Siege's; `cs2.rs`: Counter-Strike 2's game state integration
 - `markers.rs`: kill markers and stars, kept in small JSON indexes next to the settings
 - `clips.rs`, `library.rs`, `ui/library.html`: the clips window (copies, trims, montages)
 - `install.rs`: the self-extracting installer and uninstaller

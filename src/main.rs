@@ -3,7 +3,9 @@
 
 mod audio;
 mod autoclip;
+mod cs2;
 mod game;
+mod games;
 mod install;
 mod traymenu;
 mod killfeed;
@@ -124,6 +126,16 @@ fn run() -> Result<()> {
                     println!("  round over at {s:.0}s: {due:?}");
                 }
                 s += 0.25;
+            }
+            return Ok(());
+        }
+        if args.get(1).map(String::as_str) == Some("--detect-game") {
+            // `--detect-game <exe name> <videos...>`: another game's watcher over clips.
+            let ffmpeg = recorder::find_ffmpeg(&config::Config::default())?;
+            let title = games::Title::from_exe(args.get(2).context("exe name")?).context("not a game Rec knows")?;
+            for v in &args[3..] {
+                let kills = games::simulate_file(&ffmpeg, title, std::path::Path::new(v))?;
+                println!("{v}	{kills:?}");
             }
             return Ok(());
         }
@@ -691,7 +703,7 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                             clip_seconds: cfg.clip_seconds,
                             hotkey: cfg.hotkey.clone(),
                             long: long_hotkey.map(|_| (cfg.long_hotkey.clone(), cfg.long_clip_seconds)),
-                            watching: autoclip.active.load(Ordering::Relaxed),
+                            watching: *autoclip.watching.lock().unwrap(),
                             has_last: last_clip.lock().unwrap().is_some(),
                             auto_clip: cfg.auto_clip,
                             autostart: winutil::autostart_enabled(),

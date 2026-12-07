@@ -39,8 +39,19 @@ impl Reader {
     /// Reads one picture (BGRA) of the feed.
     pub fn look(&self, bgra: &[u8], w: u32, h: u32) -> Result<Look> {
         let clean = ink_local(bgra, w as usize, h as usize);
+        let lines = self.recognize(&clean, w, h)?;
+        let ink = clean.chunks_exact(4).map(|p| 255 - p[0]).collect();
+        Ok(Look { lines, ink, w: w as usize, h: h as usize })
+    }
+
+    /// The text lines in a picture (BGRA), as it is.
+    pub fn read(&self, bgra: &[u8], w: u32, h: u32) -> Result<Vec<String>> {
+        Ok(self.recognize(bgra, w, h)?.into_iter().map(|l| l.text).collect())
+    }
+
+    fn recognize(&self, clean: &[u8], w: u32, h: u32) -> Result<Vec<Line>> {
         let writer = DataWriter::new()?;
-        writer.WriteBytes(&clean)?;
+        writer.WriteBytes(clean)?;
         let buffer = writer.DetachBuffer()?;
         let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, w as i32, h as i32)?;
         let result = self.engine.RecognizeAsync(&bitmap)?.join()?;
@@ -59,8 +70,7 @@ impl Reader {
                 lines.push(Line { text, x0, y0, x1, y1 });
             }
         }
-        let ink = clean.chunks_exact(4).map(|p| 255 - p[0]).collect();
-        Ok(Look { lines, ink, w: w as usize, h: h as usize })
+        Ok(lines)
     }
 }
 

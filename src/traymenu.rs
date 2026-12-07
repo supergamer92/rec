@@ -78,8 +78,8 @@ pub struct State {
     pub hotkey: String,
     /// The long-clip hotkey and length, if it's set.
     pub long: Option<(String, u32)>,
-    /// The kill detector is watching a game right now.
-    pub watching: bool,
+    /// The game the kill detector is watching right now.
+    pub watching: Option<&'static str>,
     pub has_last: bool,
     pub auto_clip: bool,
     pub autostart: bool,
@@ -472,11 +472,11 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
         let title = wide(crate::config::APP_NAME);
         let mut r = RECT { left: tx, top: px(12.0), right: w - px(SIDE), bottom: px(30.0) };
         DrawTextW(mem, title.as_ptr(), -1, &mut r, flags);
-        if p.state.watching {
-            // The kill detector is on Siege right now.
+        if let Some(game) = p.state.watching {
+            // The kill detector is on a game right now.
             SelectObject(mem, small);
             SetTextColor(mem, rgb(mix(LABEL_2, REC, 0.45)));
-            let watching = wide("Watching Siege");
+            let watching = wide(&format!("Watching {game}"));
             let mut r = RECT { left: tx + px(40.0), top: px(12.0), right: w - px(SIDE), bottom: px(30.0) };
             DrawTextW(mem, watching.as_ptr(), -1, &mut r, flags | DT_RIGHT);
         }
@@ -579,10 +579,10 @@ pub fn render_to_files(dir: &std::path::Path, scale: f32) {
             update: record.is_none().then(|| "0.3.0".to_string()),
         };
         let cases = [
-            (state(Recording::On, false, true, true, None), Some(0), 0.4),
-            (state(Recording::On, true, true, true, Some(754)), Some(2), 1.3),
-            (state(Recording::Off, false, false, false, None), Some(7), 0.0),
-            (state(Recording::Paused, false, true, true, None), None, 0.0),
+            (state(Recording::On, None, true, true, None), Some(0), 0.4),
+            (state(Recording::On, Some("Valorant"), true, true, Some(754)), Some(2), 1.3),
+            (state(Recording::Off, None, false, false, None), Some(7), 0.0),
+            (state(Recording::Paused, None, true, true, None), None, 0.0),
         ];
         for (i, (st, hover, t)) in cases.into_iter().enumerate() {
             let rows = rows(&st);
@@ -629,7 +629,7 @@ mod tests {
             clip_seconds: 30,
             hotkey: "F8".into(),
             long: None,
-            watching: false,
+            watching: None,
             has_last: false,
             auto_clip: true,
             autostart: false,

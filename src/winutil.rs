@@ -32,6 +32,24 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
+/// A text value under HKEY_CURRENT_USER.
+pub fn user_reg_string(key: &str, name: &str) -> Option<String> {
+    let mut buf = vec![0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut len,
+        )
+    } == ERROR_SUCCESS;
+    ok.then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
+}
+
 /// Whether the taskbar/tray uses Windows' light theme (default is dark).
 pub fn taskbar_light() -> bool {
     let mut v: u32 = 0;

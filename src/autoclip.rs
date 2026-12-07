@@ -1,4 +1,6 @@
-//! Auto clipping: saves a Siege round by itself when you get enough kills in it.
+//! Auto clipping: saves a round (or a fight) by itself when you get enough kills in
+//! it. Which games, and how each one's kills are spotted: see `games`. Siege's
+//! detector lives here and in `killfeed`:
 //!
 //! Rainbow Six Siege has no event API, so (like Medal) we look at the screen, and
 //! every kill is double-checked (see `killfeed`): two of the red kill marker on the
@@ -39,6 +41,8 @@ pub struct Shared {
     pub active: AtomicBool,
     /// Name of the game the pending kills happened in (for the clip's file name).
     pub game: Mutex<String>,
+    /// The game being watched for kills right now (the tray shows it).
+    pub watching: Mutex<Option<&'static str>>,
 }
 
 /// When recent kills happened (wall clock), for the markers on saved clips and
@@ -106,6 +110,7 @@ pub fn spawn(
         ring: Mutex::new(VecDeque::new()),
         active: AtomicBool::new(false),
         game: Mutex::new(String::new()),
+        watching: Mutex::new(None),
     });
     if !cfg.auto_clip {
         return shared;
@@ -127,11 +132,6 @@ pub fn unpack(w: usize) -> (u32, u32) {
     ((w & 0xFFFF) as u32, ((w >> 16) & 0xFFFF) as u32)
 }
 
-/// Kills further apart than this aren't in the same round (between two rounds there's
-/// the round end, operator select and a 45 s prep phase).
-const ROUND_GAP: Duration = Duration::from_secs(90);
-/// Longer than any round (3 min of action plus a defuser countdown).
-const MAX_ROUND: Duration = Duration::from_secs(210);
 
 /// What to do with a finished round.
 #[derive(Debug, PartialEq)]
@@ -149,19 +149,29 @@ struct Play {
     won: Option<Instant>,
 }
 
-/// Groups kills into rounds and says when a round's clip is due: when the score feed
-/// shows "Round Win", after `ROUND_GAP` without a kill, or `MAX_ROUND` after the
-/// first kill, and never before `after` seconds past the last kill.
+/// Groups kills into rounds (or fights) and says when one's clip is due: when the
+/// game says the round is over ("Round Win" in Siege's score feed, CS2's round end),
+/// after `gap` without a kill, or `max` after the first kill, and never before
+/// `after` seconds past the last kill. `gap` and `max` depend on the game
+/// (`games::Title::timing`).
 pub struct Rounds {
     play: Option<Play>,
     min_kills: u32,
     before: u32,
     after: u32,
+    gap: Duration,
+    max: Duration,
 }
 
 impl Rounds {
     pub fn new(min_kills: u32, before: u32, after: u32) -> Rounds {
-        Rounds { play: None, min_kills: min_kills.max(1), before, after }
+        let (gap, max) = crate::games::Title::Siege.timing();
+        Rounds { play: None, min_kills: min_kills.max(1), before, after, gap, max }
+    }
+
+    /// Group kills the way `title` plays (rounds or fights).
+    pub fn set_game(&mut self, title: crate::games::Title) {
+        (self.gap, self.max) = title.timing();
     }
 
     pub fn kills(&self) -> u32 {
@@ -171,7 +181,7 @@ impl Rounds {
     /// A kill at `t`. If it starts a new round, the previous one is returned, due.
     pub fn kill(&mut self, t: Instant, now: Instant) -> Option<Due> {
         let new_round = self.play.as_ref().is_some_and(|p| {
-            t.saturating_duration_since(p.last) > ROUND_GAP || p.won.is_some_and(|w| t.saturating_duration_since(w) > Duration::from_secs(20))
+            t.saturating_duration_since(p.last) > self.gap || p.won.is_some_and(|w| t.saturating_duration_since(w) > Duration::from_secs(20))
         });
         let due = if new_round { self.close(now) } else { None };
         let p = self.play.get_or_insert(Play { first: t, last: t, kills: 0, won: None });
@@ -195,8 +205,8 @@ impl Rounds {
             return None; // the clip's end isn't recorded yet
         }
         let won = p.won.is_some_and(|w| now >= w + Duration::from_secs(2));
-        let quiet = now.saturating_duration_since(p.last) >= ROUND_GAP;
-        let long = now.saturating_duration_since(p.first) >= MAX_ROUND;
+        let quiet = now.saturating_duration_since(p.last) >= self.gap;
+        let long = now.saturating_duration_since(p.first) >= self.max;
         if won || quiet || long { self.close(now) } else { None }
     }
 
@@ -213,6 +223,9 @@ impl Rounds {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Region {
+    title: crate::games::Title,
+    /// The game's picture (x, y, width, height), relative to its monitor.
+    client: (i32, i32, i32, i32),
     x: i32,
     y: i32,
     side: i32,
@@ -246,7 +259,7 @@ impl Detector {
 }
 
 /// What the watchers report to the controller.
-enum Signal {
+pub(crate) enum Signal {
     /// The red marker flashed on the crosshair (any length).
     Flash(Instant),
     /// A marker flash shaped like a kill on its own (crosshair-only fallback).
@@ -255,6 +268,10 @@ enum Signal {
     Look(Instant, Vec<crate::killfeed::Seen>, bool),
     /// New enemy rows in the kill feed (yours or a teammate's).
     Rows(Instant, usize),
+    /// Kills of yours that another game's watcher saw (`games`), and how.
+    Kills(Instant, u32, &'static str),
+    /// The game says the round is over (CS2).
+    RoundOver,
 }
 
 
@@ -299,13 +316,19 @@ fn controller(
             *unpin_at = Some(Instant::now());
         }
     };
-    let mut last_seen = Instant::now() - Duration::from_secs(3600);
+    // "Long ago" (Instant counts from boot, so this can't go below it: right after
+    // Windows starts, an hour ago is before the clock began).
+    let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap_or_else(Instant::now);
+    let mut last_seen = ago(3600);
     let mut retry_at = Instant::now();
     // Detector runs that died right after starting, in a row. Exclusive-fullscreen
     // games break screen capture (DXGI access lost) on every alt-tab or mode switch,
     // so retry quickly at first: every second away from the crosshair is a kill missed.
     let mut fast_fails = 0u32;
-    let mut last_check = Instant::now() - Duration::from_secs(10);
+    let mut last_check = ago(10);
+    // Counter-Strike 2 reports kills itself (once its config file is in place).
+    let mut cs2_ready = crate::cs2::install();
+    crate::cs2::serve(tx.clone());
 
     while !stop.load(Ordering::Relaxed) {
         let kills: Vec<(Instant, String)> = match rx.recv_timeout(Duration::from_millis(250)) {
@@ -330,6 +353,16 @@ fn controller(
                 .into_iter()
                 .map(|(k, how)| (epoch + Duration::from_secs_f32(k), how))
                 .collect()
+            }
+            Ok(Signal::Kills(t, n, how)) => {
+                if let Some(title) = crate::games::Title::from_name(how) {
+                    rounds.set_game(title);
+                }
+                (0..n).map(|_| (t, how.to_string())).collect()
+            }
+            Ok(Signal::RoundOver) => {
+                rounds.round_won(Instant::now());
+                Vec::new()
             }
             Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => unreachable!("we hold a sender"),
@@ -371,11 +404,16 @@ fn controller(
         }
         last_check = Instant::now();
 
-        // Is Siege focused? Then make sure a detector watches its crosshair.
-        let target = siege_region();
-        if target.is_some() {
+        // Is a game we know focused? Then make sure a detector watches it.
+        let target = focused_game();
+        if let Some(r) = target {
             last_seen = Instant::now();
+            if r.title == crate::games::Title::Cs2 && !cs2_ready {
+                cs2_ready = crate::cs2::install(); // installed since Rec started
+            }
         }
+        // CS2 needs no screen watching.
+        let target = target.filter(|r| r.title != crate::games::Title::Cs2);
         if let Some(d) = &mut det {
             let exited = matches!(d.child.try_wait(), Ok(Some(_)))
                 || d.feed.as_mut().is_some_and(|f| matches!(f.try_wait(), Ok(Some(_))));
@@ -391,19 +429,37 @@ fn controller(
                 if exited {
                     crate::log!("auto clip: detector capture stopped, restarting");
                 }
-                det.take().unwrap().stop();
+                let d = det.take().unwrap();
+                let name = d.region.title.name();
+                d.stop();
                 shared.active.store(false, Ordering::Relaxed);
+                *shared.watching.lock().unwrap() = None;
                 if idle {
-                    crate::log!("auto clip: Siege not focused, detector stopped");
+                    crate::log!("auto clip: {name} not focused, detector stopped");
                 }
             }
         }
         if let (None, Some(region)) = (&det, target) {
             if Instant::now() >= retry_at {
-                match start_detector(&ffmpeg, &job, region, monitor, can_read, tx.clone(), shared.clone()) {
+                let started = match region.title.watcher() {
+                    None => start_detector(&ffmpeg, &job, region, monitor, can_read, tx.clone(), shared.clone()),
+                    Some(w) => start_watch(&ffmpeg, &job, region, monitor, w, tx.clone()),
+                };
+                match started {
                     Some(d) => {
-                        crate::log!("auto clip: watching Siege {region:?}{}", if d.feed.is_some() { " (crosshair + score feed)" } else { " (crosshair only)" });
+                        let how = match (region.title, d.feed.is_some()) {
+                            (crate::games::Title::Siege, true) => " (crosshair + score feed)",
+                            (crate::games::Title::Siege, false) => " (crosshair only)",
+                            _ => " (kill feed)",
+                        };
+                        crate::log!("auto clip: watching {} {region:?}{how}", region.title.name());
+                        rounds.set_game(region.title);
+                        if region.title != crate::games::Title::Siege {
+                            // The tuning dumps are Siege crosshair frames only.
+                            shared.ring.lock().unwrap().clear();
+                        }
                         shared.active.store(true, Ordering::Relaxed);
+                        *shared.watching.lock().unwrap() = Some(region.title.name());
                         det = Some(d);
                     }
                     None => retry_at = Instant::now() + Duration::from_secs(10),
@@ -415,6 +471,7 @@ fn controller(
         d.stop();
     }
     shared.active.store(false, Ordering::Relaxed);
+    *shared.watching.lock().unwrap() = None;
 }
 
 /// Is the score feed being read (so kills need the double check)?
@@ -422,12 +479,11 @@ fn reading(det: &Option<Detector>) -> bool {
     det.as_ref().is_some_and(|d| d.feed.is_some())
 }
 
-/// The crosshair area of the focused Siege window, relative to its monitor.
-fn siege_region() -> Option<Region> {
+/// Where the focused game's picture is (if it's one we clip kills in), relative to
+/// its monitor; for Siege also its crosshair and feeds.
+fn focused_game() -> Option<Region> {
     let (hwnd, stem) = crate::winutil::foreground_exe()?;
-    if !stem.to_ascii_lowercase().starts_with("rainbowsix") {
-        return None;
-    }
+    let title = crate::games::Title::from_exe(&stem)?;
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
         if GetClientRect(hwnd as HWND, &mut rc) == 0 || rc.bottom < 200 {
@@ -452,6 +508,8 @@ fn siege_region() -> Option<Region> {
             ((origin.x - m.left + fx).clamp(0, (mw - fw).max(0)), (origin.y - m.top + fy).clamp(0, (mh - fh).max(0)), fw, fh)
         };
         Some(Region {
+            title,
+            client: (origin.x - m.left, origin.y - m.top, rc.right, rc.bottom),
             x,
             y,
             side,
@@ -514,6 +572,39 @@ fn spawn_grab(ffmpeg: &Path, graph: &str) -> std::io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
+}
+
+/// Watches another game (`games`): one capture of its watcher's area, looked at
+/// `Watch::fps` times a second.
+fn start_watch(ffmpeg: &Path, job: &Job, r: Region, monitor: u32, mut watch: Box<dyn crate::games::Watch>, tx: Sender<Signal>) -> Option<Detector> {
+    let output = r.output.unwrap_or(monitor);
+    let (cx, cy, cw, ch) = r.client;
+    let (ax, ay, aw, ah) = watch.area(cw, ch);
+    // On the monitor, kept inside it.
+    let (x, y) = ((cx + ax).max(0), (cy + ay).max(0));
+    let fps = watch.fps();
+    let graph = format!("{},hwdownload,format=bgra", crate::recorder::grab(output, fps, false, Some((x, y, aw, ah))));
+    let mut child = spawn_grab(ffmpeg, &graph).map_err(|e| crate::log!("auto clip: can't watch {}: {e}", r.title.name())).ok()?;
+    job.assign(&child);
+    let mut out = child.stdout.take()?;
+    let name = r.title.name();
+    std::thread::spawn(move || {
+        unsafe {
+            // Some watchers read text (Windows' OCR needs COM).
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let (w, h) = (aw as usize, ah as usize);
+        let mut frame = vec![0u8; w * h * 4];
+        let start = Instant::now();
+        while out.read_exact(&mut frame).is_ok() {
+            let now = Instant::now();
+            let n = watch.look(&frame, w, h, ch as f32, now.duration_since(start).as_secs_f32());
+            if n > 0 && tx.send(Signal::Kills(now, n, name)).is_err() {
+                break;
+            }
+        }
+    });
+    Some(Detector { child, feed: None, region: r, started: Instant::now() })
 }
 
 /// Watches Siege's score feed and kill feed `killfeed::RATE` times a second, in one

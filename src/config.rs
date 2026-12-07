@@ -63,13 +63,14 @@ pub struct Config {
     /// 0..1
     pub sound_volume: f32,
 
-    /// Save a clip by itself when you get a kill (Rainbow Six Siege).
+    /// Save a clip by itself when you get kills (the games in `games`).
     pub auto_clip: bool,
     /// Seconds of footage kept before the first kill of an auto clip.
     pub auto_clip_before: u32,
     /// Seconds kept after the last kill (more kills in this window join the clip).
     pub auto_clip_after: u32,
-    /// Siege: save a round once you've got this many kills in it.
+    /// Save a round (or a fight, in games without rounds) once you've got this many
+    /// kills in it.
     pub auto_clip_min_kills: u32,
 
     /// Length of each chunk in the rolling buffer. Smaller = clips end closer to the
