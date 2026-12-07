@@ -192,6 +192,8 @@ fn build_args(cfg: &Config, encoder: &str, output: u32, audio_channels: Option<u
 
 enum Restart {
     Failed(String),
+    /// No game running (record_only_in_games): stop until one starts.
+    Idle,
     /// Move the recording to this monitor.
     Switch(u32),
 }
@@ -232,6 +234,38 @@ impl Follow {
     }
 }
 
+/// Paused because no game is running (record_only_in_games).
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
+/// Is a game running? One counts from when it's fullscreen and focused until its
+/// process exits, plus a minute (so a game restarting, or the end of a match you
+/// still want to clip after quitting, doesn't lose the buffer).
+#[derive(Default)]
+struct GameGate {
+    pid: Option<u32>,
+    last_seen: Option<Instant>,
+}
+
+impl GameGate {
+    fn tick(&mut self) -> bool {
+        let running = match crate::game::fullscreen_foreground() {
+            Some(g) => {
+                self.pid = Some(g.pid);
+                true
+            }
+            None => self.pid.is_some_and(crate::game::alive),
+        };
+        if running {
+            self.last_seen = Some(Instant::now());
+        }
+        self.last_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+    }
+}
+
 /// Keeps ffmpeg running: restarts it if it dies (resolution change, GPU reset, ...),
 /// pumps audio into it, and trims the buffer. Returns when `stop` is set.
 pub fn supervise(
@@ -251,7 +285,22 @@ pub fn supervise(
     // moves to whichever monitor a fullscreen game is on, and back once it closes.
     let mut output = cfg.monitor;
     let mut follow = Follow::default();
+    let mut gate = GameGate::default();
+    PAUSED.store(false, Ordering::Relaxed);
+    let gated = |gate: &mut GameGate| cfg.record_only_in_games && buffer.recording().is_none() && !gate.tick();
     while !stop.load(Ordering::Relaxed) {
+        if gated(&mut gate) {
+            if !PAUSED.swap(true, Ordering::Relaxed) {
+                crate::log!("no game running: recording paused");
+                // What's left is from the last game; a clip must not join it to the next.
+                buffer.drop_before(buffer.next_index());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        if PAUSED.swap(false, Ordering::Relaxed) {
+            crate::log!("game running: recording");
+        }
         let start_index = buffer.next_index();
         let args = build_args(&cfg, &encoder, output, audio.as_ref().map(Mix::channels), &buffer, start_index);
         let mut cmd = ffmpeg_cmd(&ffmpeg);
@@ -351,6 +400,12 @@ pub fn supervise(
                     break Some(Restart::Failed("capture stalled".into()));
                 }
 
+                if gated(&mut gate) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Some(Restart::Idle);
+                }
+
                 if cfg.follow_game {
                     if let Some(to) = follow.tick(output, cfg.monitor) {
                         let _ = child.kill();
@@ -381,6 +436,7 @@ pub fn supervise(
 
         if let Some(reason) = reason {
             let wait = match reason {
+                Restart::Idle => Duration::ZERO,
                 Restart::Switch(to) => {
                     crate::log!("game is on monitor {to}, switching");
                     Duration::ZERO

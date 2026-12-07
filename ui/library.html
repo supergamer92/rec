@@ -548,6 +548,42 @@ body.in-settings .toolbar { padding-left: var(--pg-left); }
 }
 .ob-saved i { width: 7px; height: 7px; background: var(--good); }
 @keyframes ob-saved { 0%, 36% { opacity: 0; transform: translateY(6px); } 46%, 82% { opacity: 1; transform: none; } 96%, 100% { opacity: 0; transform: none; } }
+/* Record mode: start/stop a full recording, under the status. */
+.rec-btn { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px 0 13px; color: var(--label-2); font-weight: 500; transition: background .15s, color .15s, box-shadow .3s; }
+.rec-btn:hover { background: var(--fill); color: var(--label); }
+.rec-btn .rd { flex: none; width: 7px; height: 7px; box-shadow: inset 0 0 0 1.5px var(--rec); transition: background .2s; }
+.rec-btn kbd, .rec-btn .stop { margin-left: auto; }
+.rec-btn .stop { font-size: 12px; color: var(--label-2); }
+.rec-btn.on { color: var(--label); background: linear-gradient(90deg, rgba(255,69,58,.15), rgba(255,69,58,.02)); box-shadow: inset 2px 0 0 var(--rec); }
+.rec-btn.on .rd { background: var(--rec); animation: rec 2.4s ease-out infinite; }
+.rec-btn.on:hover .stop { color: var(--label); }
+.rec-btn.na { opacity: .45; }
+/* Stars: a badge on starred clips, bottom left. */
+.thumb .starred { position: absolute; z-index: 2; left: 7px; bottom: 7px; width: 22px; height: 20px; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(180deg, rgba(30,30,34,.85), rgba(12,12,14,.85)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.thumb .starred svg, .quick button[data-a=star] svg { width: 12px; height: 12px; }
+.thumb .starred svg { fill: currentColor; }
+.quick button.on svg { fill: currentColor; }
+.icon-btn.on svg { fill: currentColor; color: var(--label); }
+@keyframes star-pop { 40% { transform: scale(1.35); } }
+.thumb .starred, .icon-btn.on svg, .quick button.on svg { animation: star-pop .4s var(--ease); }
+/* Selecting several clips: a square to tick on each card, and a bar at the bottom. */
+.thumb .pick { position: absolute; z-index: 3; left: 7px; top: 7px; width: 20px; height: 20px; display: grid; place-items: center; opacity: 0;
+  background: rgba(12,12,14,.6); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.7); transition: opacity .2s, background .15s; }
+.thumb .pick svg { width: 12px; height: 12px; stroke: #fff; stroke-width: 2; opacity: 0; }
+.card:hover .pick, body.selecting .pick { opacity: 1; }
+.card.sel .pick { background: var(--accent); box-shadow: none; }
+.card.sel .pick svg { opacity: 1; }
+.card.sel { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 1px var(--accent), 0 14px 30px -18px rgba(0,0,0,.9); }
+.card.sel .thumb img { filter: brightness(.82); }
+.selbar { position: fixed; z-index: 90; left: calc(50% + var(--side) / 2); bottom: 22px; display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 16px;
+  background: var(--material-thick); backdrop-filter: var(--blur); box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 rgba(255,255,255,.06), 0 18px 48px rgba(0,0,0,.6);
+  transform: translate(-50%, 16px); opacity: 0; pointer-events: none; transition: transform .45s var(--ease), opacity .25s; }
+.selbar.on { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+.selbar .n { font-weight: 600; margin-right: 10px; white-space: nowrap; }
+.selbar .btn { height: 30px; }
+body.selecting .toasts { bottom: 76px; }
+.row .info { color: var(--label-2); }
 @media (prefers-reduced-motion: reduce) { .ob *, .ob-mark * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; } }
 
 /* ---------------------------------------------------------------- menus / alerts / toasts (materials) */
@@ -643,6 +679,7 @@ html.vt .theater.on { animation: none; }
   </label>
   <nav class="nav" id="nav" aria-label="Clips"></nav>
   <div class="side-foot">
+    <button class="rec-btn" id="rec-btn"></button>
     <div class="status" id="status"></div>
     <button class="nav-item" id="open-settings">
       <svg viewBox="0 0 16 16"><path d="M2 4h6M12 4h2M2 8h2M8 8h6M2 12h8"/><path d="M8 2.5h4v3H8zM4 6.5h4v3H4zM10 10.5h4v3h-4z"/></svg><span class="nm">Settings</span>
@@ -680,6 +717,7 @@ html.vt .theater.on { animation: none; }
     <button class="btn primary" id="p-share" title="Copy for Discord (D)"><svg viewBox="0 0 16 16"><path d="M8 10V2M5 5l3-3 3 3M4.5 7.5h-2v6.5h11V7.5h-2"/></svg>Copy for Discord</button>
     <button class="btn" id="p-copy" title="Copy (C)"><svg viewBox="0 0 16 16"><path d="M5.5 5.5h8v8h-8z"/><path d="M10.5 5.5v-3h-8v8h3"/></svg>Copy</button>
     <button class="btn" id="p-reveal"><svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/></svg>Show in Folder</button>
+    <button class="btn icon-btn" id="p-star" title="Star (S)" aria-label="Star"></button>
     <button class="btn icon-btn" id="p-more" title="More"><svg viewBox="0 0 16 16"><path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.4"/></svg></button>
   </div>
   <div class="stage paused" id="stage">
@@ -737,6 +775,13 @@ html.vt .theater.on { animation: none; }
   <button class="btn plain ob-skip" id="ob-skip">Skip</button>
 </div>
 
+<div class="selbar" id="selbar" role="toolbar" aria-label="Selected clips">
+  <span class="n num" id="sel-n"></span>
+  <button class="btn plain" id="sel-montage" title="Every kill in these clips, back to back"></button>
+  <button class="btn plain" id="sel-star"></button>
+  <button class="btn plain" id="sel-delete"></button>
+  <button class="btn plain icon-btn" id="sel-clear" title="Clear selection (Esc)" aria-label="Clear selection"><svg viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+</div>
 <div class="menu" id="menu"></div>
 <div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
 <div class="toasts" id="toasts"></div>
@@ -787,6 +832,9 @@ const ICON = {
   copy: '<svg viewBox="0 0 16 16"><path d="M5.5 5.5h8v8h-8z"/><path d="M10.5 5.5v-3h-8v8h3"/></svg>',
   share: '<svg viewBox="0 0 16 16"><path d="M8 10V2M5 5l3-3 3 3M4.5 7.5h-2v6.5h11V7.5h-2"/></svg>',
   folder: '<svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/></svg>',
+  star: '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.9 4.1 4.4.5-3.3 3 .9 4.4L8 11.6l-3.9 2.2.9-4.4-3.3-3 4.4-.5z" stroke-linejoin="round"/></svg>',
+  montage: '<svg viewBox="0 0 16 16"><path d="M1.5 4.5h4v7h-4zM6 4.5h4v7H6zM10.5 4.5h4v7h-4z"/><path d="M3.5 2.5h9"/></svg>',
+  check: '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>',
   film: '<svg viewBox="0 0 16 16"><path d="M2 2.5h12v11H2zM5 2.5v11M11 2.5v11M2 5.5h3M2 8h3M2 10.5h3M11 5.5h3M11 8h3M11 10.5h3"/></svg>',
 };
 function fmtDur(s, ms = false) {
@@ -811,13 +859,17 @@ function dayLabel(ms) {
 }
 // Generated names are "<Game> <date>" or, for auto clips, "<Game> <date> 2 kills";
 // show those as "Game" / "Game · 2 kills".
-const GEN = /^\s*\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?: (kill|\d+ kills))?$/;
+const GEN = /^\s*\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?: (kill|\d+ kills|recording(?: part \d+)?|montage))?$/;
 function genMatch(c) { return c.name.startsWith(c.game) ? GEN.exec(c.name.slice(c.game.length)) : null; }
 function isAutoName(c) { return !!genMatch(c); }
 function displayName(c) {
   const m = genMatch(c);
   if (!m) return c.name;
-  return m[1] ? `${c.game} · ${m[1] === 'kill' ? 'Kill' : m[1]}` : c.game;
+  if (!m[1]) return c.game;
+  if (m[1] === 'montage') return c.game === 'Montages' ? 'Montage' : `${c.game} · Montage`;
+  const rec = /^recording(?: part (\d+))?$/.exec(m[1]);
+  if (rec) return `${c.game} · Recording${rec[1] ? ' · Part ' + rec[1] : ''}`;
+  return `${c.game} · ${m[1] === 'kill' ? 'Kill' : m[1]}`;
 }
 // Sound effects live in the app (real recordings, played natively); they follow
 // the Sounds switch in Settings.
@@ -839,8 +891,10 @@ async function refresh() {
   let r;
   try { r = await call('list'); } catch (e) { return; }
   const keyChanged = r.hotkey !== S.hotkey || r.clipSeconds !== S.clipSeconds;
-  S.hotkey = r.hotkey; S.clipSeconds = r.clipSeconds;
+  S.hotkey = r.hotkey; S.clipSeconds = r.clipSeconds; S.recordHotkey = r.recordHotkey;
   setStatus(r.running);
+  if (!!r.recording !== !!S.rec || (r.recording && Math.abs(r.recording.elapsed - (S.rec.elapsed + (Date.now() - S.rec.at) / 1000)) > 3)) setRec(r.recording);
+  else paintRec();
   S.icons = r.icons || {};
   const sig = r.clips.map(c => c.key).join('|') + JSON.stringify(S.icons);
   S.clips = r.clips;
@@ -858,7 +912,7 @@ function setStatus(running) {
   el.classList.toggle('off', !running);
   el.title = running ? `Press ${prettyHotkey(S.hotkey).join('+')} to save a clip` : '';
   el.innerHTML = running
-    ? `<span class="dot"></span>Recording<kbd>${esc(prettyHotkey(S.hotkey).join('+'))}</kbd>`
+    ? `<span class="dot"></span>Ready to Clip<kbd>${esc(prettyHotkey(S.hotkey).join('+'))}</kbd>`
     : `<span class="dot"></span>Not recording<button id="start-rec">Start</button>`;
   const b = $('#start-rec');
   if (b) b.onclick = async () => { await call('startRecorder'); toast('Starting recorder'); setTimeout(refresh, 1500); };
@@ -870,12 +924,13 @@ function renderAll() { renderNav(); renderGrid(); }
 const NAV_ICON = {
   all: '<svg viewBox="0 0 16 16"><path d="M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z"/></svg>',
   kills: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/><path d="M8 1v4M8 11v4M1 8h4M11 8h4"/></svg>',
+  star: '<svg viewBox="0 0 16 16"><path d="M8 1.8l1.9 4.1 4.4.5-3.3 3 .9 4.4L8 11.6l-3.9 2.2.9-4.4-3.3-3 4.4-.5z" stroke-linejoin="round"/></svg>',
 };
 // The game's own icon (cached from its exe when you clip it), else its first letter.
 function monogram(g) { return `<span class="mono">${esc((g.trim()[0] || '?').toUpperCase())}</span>`; }
 function gameIcon(g) { return S.icons[g] ? `<img class="gicon" src="${S.icons[g]}" data-g="${esc(g)}" alt="">` : monogram(g); }
-function isKill(c) { const m = genMatch(c); return !!(m && m[1]); }
-function viewTitle() { return S.kills ? 'Kills' : S.game || 'All Clips'; }
+function isKill(c) { const m = genMatch(c); return !!(m && m[1] && m[1].includes('kill')) || !!c.kills?.length; }
+function viewTitle() { return S.kills === 'kills' ? 'Kills' : S.kills === 'starred' ? 'Starred' : S.game || 'All Clips'; }
 function setView(game, kills) {
   const same = S.game === game && S.kills === kills;
   S.game = game; S.kills = kills;
@@ -934,7 +989,9 @@ function renderNav() {
   const item = (data, on, icon, name, n) =>
     `<button class="nav-item${on ? ' on' : ''}" ${data}>${icon}<span class="nm">${esc(name)}</span><span class="n num">${n}</span></button>`;
   let h = item('data-view="all"', !S.game && !S.kills, NAV_ICON.all, 'All Clips', all.length);
-  if (kills || S.kills) h += item('data-view="kills"', S.kills, NAV_ICON.kills, 'Kills', kills);
+  if (kills || S.kills === 'kills') h += item('data-view="kills"', S.kills === 'kills', NAV_ICON.kills, 'Kills', kills);
+  const starred = all.filter(c => c.starred).length;
+  if (starred || S.kills === 'starred') h += item('data-view="starred"', S.kills === 'starred', NAV_ICON.star, 'Starred', starred);
   if (games.size) h += '<h4>Games</h4>' + [...games].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([g, n]) => item(`data-game="${esc(g)}"`, S.game === g, gameIcon(g), g, n)).join('');
   const el = $('#nav');
@@ -944,7 +1001,7 @@ function renderNav() {
   el.querySelectorAll('img.gicon').forEach(i => i.onerror = () => { i.outerHTML = monogram(i.dataset.g); });
   el.querySelectorAll('.nav-item').forEach(b => b.onclick = () => {
     if (settingsOpen()) { if (!closeSettings(false)) return; S.game = S.kills = undefined; }
-    if (b.dataset.view) setView(null, b.dataset.view === 'kills');
+    if (b.dataset.view) setView(null, b.dataset.view === 'all' ? false : b.dataset.view);
     else setView(b.dataset.game, false);
   });
   if (!settingsOpen()) $('#tb-title').textContent = viewTitle();
@@ -953,7 +1010,7 @@ function renderNav() {
 // ------------------------------------------------------------ grid
 function visibleClips() {
   const q = S.q.trim().toLowerCase();
-  const list = liveClips().filter(c => (!S.game || c.game === S.game) && (!S.kills || isKill(c)) && (!q ||(c.name + ' ' + c.game).toLowerCase().includes(q)));
+  const list = liveClips().filter(c => (!S.game || c.game === S.game) && (!S.kills || (S.kills === 'kills' ? isKill(c) : c.starred)) && (!q ||(c.name + ' ' + c.game).toLowerCase().includes(q)));
   const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, long: (a, b) => b.duration - a.duration, big: (a, b) => b.size - a.size }[S.sort];
   return list.sort(by);
 }
@@ -973,7 +1030,7 @@ function renderGrid() {
   if (!list.length) {
     const searching = !!S.q.trim();
     root.innerHTML = `<div class="empty full sub"><b>No Results</b>
-      <div>${searching ? `Nothing matches “${esc(S.q.trim())}”${S.game || S.kills ? ` in ${esc(viewTitle())}` : ''}.` : S.kills ? 'No kill clips yet.' : `No clips in ${esc(S.game || 'this view')}.`}</div>
+      <div>${searching ? `Nothing matches “${esc(S.q.trim())}”${S.game || S.kills ? ` in ${esc(viewTitle())}` : ''}.` : S.kills === 'kills' ? 'No kill clips yet.' : S.kills === 'starred' ? 'Star clips to keep them here. The storage limit never deletes them.' : `No clips in ${esc(S.game || 'this view')}.`}</div>
       <button class="btn" id="empty-action">${searching ? 'Clear Search' : 'Show All Clips'}</button></div>`;
     $('#empty-action').onclick = () => {
       if (searching) { S.q = ''; $('#q').value = ''; renderGrid(); $('#q').focus(); }
@@ -985,9 +1042,15 @@ function renderGrid() {
   S.introDone = true;
   root.querySelectorAll('.card').forEach(el => {
     const c = S.clips.find(x => x.key === el.dataset.key);
-    el.querySelector('.open').onclick = () => openClip(c);
     const th = el.querySelector('.thumb');
-    th.onclick = () => openClip(c);
+    // Ctrl+click picks a clip, Shift+click a run of them; once some are picked, a
+    // plain click picks too. Otherwise a click opens it.
+    const click = e => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || S.sel.size) { e.preventDefault(); pick(c, e.shiftKey); }
+      else openClip(c);
+    };
+    el.querySelector('.open').onclick = click;
+    th.onclick = click;
     th.onmousemove = e => {
       const r = th.getBoundingClientRect();
       th.style.setProperty('--mx', (e.clientX - r.left) + 'px');
@@ -1004,9 +1067,11 @@ function renderGrid() {
     el.oncontextmenu = e => { e.preventDefault(); clipMenu(c, e.clientX, e.clientY); };
     el.onmouseenter = () => startPreview(el, c);
     el.onmouseleave = () => stopPreview(el);
-    el.querySelectorAll('.quick button').forEach(b => b.onclick = e => {
+    el.querySelectorAll('.quick button, .pick').forEach(b => b.onclick = e => {
       e.stopPropagation();
       const a = b.dataset.a;
+      if (a === 'pick') pick(c, e.shiftKey);
+      if (a === 'star') starClips([c], !c.starred);
       if (a === 'share') shareClip(c);
       if (a === 'copy') copyClip(c);
       if (a === 'folder') call('reveal', { path: c.path });
@@ -1014,18 +1079,151 @@ function renderGrid() {
     });
     if (c.thumb) setThumb(el, c.thumb);
   });
+  syncSelection();
 }
+
+// ------------------------------------------------------------ selecting, stars, montages
+S.sel = new Set();
+let lastPick = null;
+function pick(c, range) {
+  const list = visibleClips();
+  if (range && lastPick) {
+    const [a, b] = [list.findIndex(x => x.path === lastPick), list.findIndex(x => x.path === c.path)];
+    if (a >= 0 && b >= 0) { for (const x of list.slice(Math.min(a, b), Math.max(a, b) + 1)) S.sel.add(x.path); syncSelection(); return; }
+  }
+  S.sel.has(c.path) ? S.sel.delete(c.path) : S.sel.add(c.path);
+  lastPick = c.path;
+  syncSelection();
+}
+function selected() { return liveClips().filter(c => S.sel.has(c.path)); }
+function clearSelection() { S.sel.clear(); lastPick = null; syncSelection(); }
+function syncSelection() {
+  for (const p of [...S.sel]) if (!S.clips.some(c => c.path === p)) S.sel.delete(p);
+  const list = selected();
+  document.querySelectorAll('#groups .card').forEach(el => {
+    const c = S.clips.find(x => x.key === el.dataset.key);
+    el.classList.toggle('sel', !!c && S.sel.has(c.path));
+  });
+  document.body.classList.toggle('selecting', list.length > 0);
+  $('#selbar').classList.toggle('on', list.length > 0);
+  if (!list.length) return;
+  $('#sel-n').textContent = `${list.length} Selected`;
+  const kills = list.reduce((n, c) => n + (c.kills?.length || 0), 0);
+  const m = $('#sel-montage');
+  if (!m.classList.contains('working')) m.innerHTML = `${ICON.montage}Make Montage`;
+  m.disabled = !kills;
+  m.title = kills ? `${kills} kill${kills === 1 ? '' : 's'}, back to back` : 'These clips have no kill markers';
+  const allStarred = list.every(c => c.starred);
+  $('#sel-star').innerHTML = `${ICON.star}${allStarred ? 'Unstar' : 'Star'}`;
+  $('#sel-delete').innerHTML = `${ICON.trash}Delete`;
+}
+$('#sel-clear').onclick = clearSelection;
+$('#sel-star').onclick = () => { const l = selected(); starClips(l, !l.every(c => c.starred)); };
+$('#sel-delete').onclick = () => deleteClips(selected());
+$('#sel-montage').onclick = () => makeMontage(selected());
+
+async function starClips(list, on) {
+  for (const c of list) { c.starred = on; call('star', { path: c.path, on }).catch(e => toast(e.message, true)); }
+  if (S.cur && list.some(c => c.path === S.cur.path)) renderTheaterInfo();
+  renderAll();
+}
+
+// A montage: every kill in the chosen clips (oldest first), a few seconds before
+// each to just after, back to back in one new video. The backend re-encodes it on
+// the graphics card; the button shows how far along it is.
+async function makeMontage(list) {
+  list = list.filter(c => c.kills?.length).sort((a, b) => a.modified - b.modified);
+  const m = $('#sel-montage');
+  if (!list.length || sharing.has('montage')) return;
+  const inBar = S.sel.size > 0;
+  if (inBar) { m.classList.add('working'); m.innerHTML = `${ICON.montage}Making Montage`; }
+  sharing.set('montage', { set: p => m.style.setProperty('--p', p) });
+  try {
+    const out = await call('montage', { paths: list.map(c => c.path) });
+    sfx('copied');
+    clearSelection();
+    S.sig = ''; await refresh();
+    const c = S.clips.find(x => x.path === out.path);
+    actionToast('Montage saved', 'Watch', () => c && openClip(c), 6000);
+  } catch (e) { toast(e.message, true); }
+  finally { sharing.delete('montage'); m.classList.remove('working'); m.style.removeProperty('--p'); syncSelection(); }
+}
+
+function deleteClips(list) {
+  if (!list.length) return;
+  if (list.length === 1) { deleteClip(list[0]); return; }
+  modal(`<div class="mb"><h3>Delete ${list.length} clips?</h3><p>They will be moved to the Recycle Bin.</p></div>
+    <div class="mf"><button class="btn" data-cancel data-focus>Cancel</button><button class="btn danger" data-ok>Delete</button></div>`,
+    async () => {
+      const timer = setTimeout(async () => {
+        for (const c of list) {
+          pendingDelete.delete(c.path);
+          try { await call('delete', { path: c.path }); } catch (e) { toast(e.message, true); }
+        }
+        S.sig = ''; refresh();
+      }, UNDO_MS);
+      for (const c of list) pendingDelete.set(c.path, timer);
+      clearSelection();
+      renderAll();
+      actionToast(`Deleted ${list.length} clips`, 'Undo', () => {
+        clearTimeout(timer);
+        for (const c of list) pendingDelete.delete(c.path);
+        renderAll();
+      }, UNDO_MS);
+    });
+}
+
+// ------------------------------------------------------------ record mode
+// Start/stop a full recording, like OBS. It runs in the recorder (from the same
+// buffer, so it costs nothing extra); this button just shows it and flips it.
+S.rec = null;
+let recTick;
+function setRec(r) {
+  S.rec = r ? { ...r, at: Date.now() } : null;
+  clearInterval(recTick);
+  paintRec();
+  if (S.rec) recTick = setInterval(paintRec, 1000);
+}
+function clock(s) {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+}
+function paintRec() {
+  const b = $('#rec-btn');
+  b.classList.toggle('on', !!S.rec);
+  b.classList.toggle('na', !S.running);
+  if (S.rec) {
+    const t = clock(S.rec.elapsed + (Date.now() - S.rec.at) / 1000);
+    b.title = `Recording ${S.rec.app}. Click to stop and save`;
+    b.innerHTML = `<i class="rd"></i>Recording<span class="num" style="color:var(--label-2)">${t}</span><span class="stop">Stop</span>`;
+  } else {
+    const key = S.recordHotkey ? `<kbd>${esc(prettyHotkey(S.recordHotkey).join('+'))}</kbd>` : '';
+    b.title = 'Record everything until you stop it';
+    b.innerHTML = `<i class="rd"></i>Record${key}`;
+  }
+}
+$('#rec-btn').onclick = async () => {
+  try {
+    await call('toggleRecord');
+    // The recorder takes a moment; then show what it's doing.
+    for (const ms of [400, 1500, 4000]) setTimeout(async () => { try { setRec(await call('recording')); } catch {} }, ms);
+  } catch (e) { toast(e.message, true); }
+};
 
 function card(c, i) {
   // The game is already in the title (generated names) or in the selected segment.
   const showGame = !isAutoName(c) && !S.game;
   const meta = [showGame ? c.game : null, dayLabel(c.modified), fmtTime(c.modified)].filter(Boolean).join(' · ');
-  return `<div class="card" data-key="${c.key}" style="--i:${Math.min(i, 16)}">
+  return `<div class="card${S.sel.has(c.path) ? ' sel' : ''}" data-key="${c.key}" style="--i:${Math.min(i, 16)}">
     <div class="thumb">
       <img alt=""><div class="spec"></div>
       <div class="pill num">${fmtDur(c.duration)}</div>
+      ${c.starred ? `<div class="starred" title="Starred">${ICON.star}</div>` : ''}
+      <button class="pick" data-a="pick" title="Select (Ctrl+Click)" aria-label="Select ${esc(displayName(c))}">${ICON.check}</button>
       ${(c.kills || []).filter(t => c.duration && t <= c.duration).map(t => `<i class="kt" data-t="${t}" style="left:${(t / c.duration * 100).toFixed(2)}%"></i>`).join('')}
       <div class="quick">
+        <button data-a="star" class="${c.starred ? 'on' : ''}" title="${c.starred ? 'Unstar' : 'Star'}" aria-label="${c.starred ? 'Unstar' : 'Star'} ${esc(displayName(c))}">${ICON.star}</button>
         <button data-a="share" title="Copy for Discord" aria-label="Copy ${esc(displayName(c))} for Discord">${ICON.share}</button>
         <button data-a="copy" title="Copy" aria-label="Copy ${esc(displayName(c))}">${ICON.copy}</button>
         <button data-a="folder" title="Show in Folder" aria-label="Show ${esc(displayName(c))} in folder">${ICON.folder}</button>
@@ -1093,6 +1291,8 @@ function clipMenu(c, x, y) {
     { label: 'Copy', icon: ICON.copy, run: () => copyClip(c) },
     { label: 'Show in Folder', icon: ICON.folder, run: () => call('reveal', { path: c.path }) },
     { label: 'Open in Default Player', icon: ICON.ext, run: () => call('open', { path: c.path }) },
+    { label: c.starred ? 'Unstar' : 'Star', icon: ICON.star, run: () => starClips([c], !c.starred) },
+    ...(c.kills?.length ? [{ label: 'Make Montage', icon: ICON.montage, run: () => makeMontage([c]) }] : []),
     { label: 'Rename…', icon: ICON.edit, run: () => renameClip(c) },
     '-',
     { label: 'Delete', icon: ICON.trash, danger: true, run: () => deleteClip(c) },
@@ -1311,6 +1511,10 @@ function hideTheater() {
 }
 function renderTheaterInfo() {
   const c = S.cur;
+  const st = $('#p-star');
+  st.innerHTML = ICON.star;
+  st.classList.toggle('on', !!c.starred);
+  st.title = c.starred ? 'Unstar (S)' : 'Star (S)';
   $('#p-title').textContent = displayName(c);
   $('#p-sub').textContent = [!isAutoName(c) ? c.game : null, dayLabel(c.modified) + ' at ' + fmtTime(c.modified), fmtDur(c.duration)].filter(Boolean).join(' · ');
 }
@@ -1546,6 +1750,9 @@ document.addEventListener('keydown', e => {
   const typing = e.target.matches('input, select');
   if (!$('#theater').classList.contains('on')) {
     if (e.key === '/' && !typing) { e.preventDefault(); $('#q').focus(); }
+    if (e.key === 'Escape' && !typing && S.sel.size) { clearSelection(); return; }
+    if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !typing) { e.preventDefault(); visibleClips().forEach(c => S.sel.add(c.path)); syncSelection(); }
+    if (e.key === 'Delete' && !typing && S.sel.size) { e.preventDefault(); deleteClips(selected()); }
     if (e.key === 'Escape' && typing) { e.target.blur(); }
     return;
   }
@@ -1563,6 +1770,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'd' && !e.ctrlKey) shareClip(S.cur);
   else if (k === 'c' && !e.ctrlKey) copyClip(S.cur);
   else if (k === 'f') toggleFs();
+  else if (k === 's' && !e.ctrlKey) starClips([S.cur], !S.cur.starred);
   else if (k === 'escape' && !document.fullscreenElement) closeTheater();
   else if (k === 'delete') deleteClip(S.cur);
 });
@@ -1587,6 +1795,8 @@ const SECTIONS = () => [
     { key: 'clip_seconds', label: 'Clip Length', type: 'range', min: 10, max: 300, step: 5, fmt: LENGTH },
     { key: 'long_hotkey', label: 'Long Clip Hotkey', desc: 'For when it took a while. Backspace turns it off.', type: 'hotkey' },
     { key: 'long_clip_seconds', label: 'Long Clip Length', type: 'range', min: 30, max: 600, step: 30, fmt: LENGTH, when: c => !!c.long_hotkey },
+    { key: 'record_hotkey', label: 'Record Hotkey', desc: 'Starts and stops a full recording, like OBS. Backspace turns it off.', type: 'hotkey' },
+    { key: 'record_only_in_games', label: 'Only While Gaming', desc: 'Pauses recording while no game is running, so your graphics card and disk rest.', type: 'toggle' },
     { key: 'clip_height', label: 'Clip Resolution', desc: 'Smaller clips, shrunk on your graphics card right after saving.', type: 'select', options: [[0, 'Native'], [1440, '1440p'], [1080, '1080p'], [720, '720p']] },
     { key: 'fps', label: 'Frame Rate', type: 'select', options: [30, 60, 120, 144, 165, 240].map(v => [v, v + ' fps']) },
     { key: 'quality', label: 'Quality', type: 'range', min: 14, max: 34, step: 1, invert: true, fmt: QUALITY },
@@ -1625,6 +1835,8 @@ const SECTIONS = () => [
   { title: 'System', rows: [
     { key: '__autostart', label: 'Start with Windows', type: 'toggle' },
     { key: '__welcome', label: 'Welcome Tour', type: 'action', button: 'Show' },
+    { key: '__logs', label: 'Logs', desc: 'What Rec has been doing, for when something goes wrong.', type: 'action', button: 'Open' },
+    { key: '__version', label: 'Version', type: 'info', text: `${S.version || ''}` },
   ]},
 ];
 
@@ -1667,13 +1879,14 @@ function closeSettings(refocus = true) {
   return true;
 }
 $('#open-settings').onclick = openSettings;
+$('#p-star').onclick = () => S.cur && starClips([S.cur], !S.cur.starred);
 $('#close-settings').onclick = closeSettings;
 $('#drawer-scrim').onclick = closeSettings;
 
 async function loadSettings() {
   try {
     const r = await call('settings');
-    S.mics = r.mics; S.hdr = !!r.hdr; S.saved = { ...r.config, __autostart: r.autostart }; S.cfg = { ...S.saved };
+    S.mics = r.mics; S.hdr = !!r.hdr; S.version = r.version; S.saved = { ...r.config, __autostart: r.autostart }; S.cfg = { ...S.saved };
     renderSettings(r.error);
   } catch (e) { toast(e.message, true); }
 }
@@ -1700,6 +1913,7 @@ function renderSettings(error) {
       else if (row.type === 'text') ctl = `<input class="text" ${lab} data-k="${row.key}" value="${esc(v)}" spellcheck="false">`;
       else if (row.type === 'listen') ctl = `<div class="meter${S.listening ? '' : ' idle'}" aria-hidden="true"><i id="mic-meter"></i></div><button class="switch${S.listening ? ' on' : ''}" role="switch" aria-checked="${S.listening}" ${lab} id="mic-listen"></button>`;
       else if (row.type === 'action') ctl = `<button class="btn" ${lab} data-act="${row.key}">${row.button}</button>`;
+      else if (row.type === 'info') ctl = `<span class="info num">${esc(row.text)}</span>`;
       else if (row.type === 'hotkey') ctl = `<button class="hotkey" id="hk-${row.key}" data-hk="${row.key}" ${lab} aria-description="Press to record a new shortcut">${v ? prettyHotkey(v).map(p => `<kbd>${esc(p)}</kbd>`).join('<span style="color:var(--label-3)">+</span>') : '<span style="color:var(--label-3)">Off</span>'}</button>`;
       const off = row.when && !row.when(c);
       return `<div class="row${off ? ' disabled' : ''}"${off ? ' inert' : ''} data-row="${row.key}"><div class="l"><b id="lbl-${row.key}">${row.label}</b>${row.desc ? `<span>${row.desc}</span>` : ''}</div><div class="c">${ctl}</div></div>`;
@@ -1738,6 +1952,7 @@ function renderSettings(error) {
   });
   body.querySelectorAll('input.text').forEach(el => el.oninput = () => { c[el.dataset.k] = el.type === 'number' ? +el.value : el.value; syncSaveBar(); });
   body.querySelectorAll('[data-hk]').forEach(el => el.onclick = () => listenHotkey(el.dataset.hk));
+  body.querySelector('[data-act="__logs"]').onclick = () => call('openLogs');
   body.querySelector('[data-act="__welcome"]').onclick = () => { if (closeSettings(false)) showOnboarding(null, true); };
   syncSaveBar();
 }
@@ -1788,7 +2003,7 @@ function listenHotkey(key) {
   const onKey = e => {
     e.preventDefault();
     if (e.key === 'Escape') return done();
-    if (key === 'long_hotkey' && (e.key === 'Backspace' || e.key === 'Delete')) { S.cfg[key] = ''; return done(); }
+    if ((key === 'long_hotkey' || key === 'record_hotkey') && (e.key === 'Backspace' || e.key === 'Delete')) { S.cfg[key] = ''; return done(); }
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     const parts = [];
     if (e.ctrlKey) parts.push('ctrl');

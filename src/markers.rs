@@ -2,6 +2,9 @@
 //! the timeline in the clips window. Kept in one small index next to the settings
 //! rather than inside the videos, so saving stays a plain stream copy. Both the
 //! recorder (on save) and the clips window (rename, trim) update it.
+//!
+//! Starred clips (favourites, which the storage limit never deletes) are kept the
+//! same way, in `starred.json`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,16 +17,23 @@ fn file() -> PathBuf {
     crate::config::app_dir().join("kills.json")
 }
 
+fn stars_file() -> PathBuf {
+    crate::config::app_dir().join("starred.json")
+}
+
 /// Index key: the clip's full path, case-folded (Windows paths are case-insensitive).
 fn key(p: &Path) -> String {
     p.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
-fn load(at: &Path) -> BTreeMap<String, Vec<f64>> {
+fn load<V: serde::de::DeserializeOwned>(at: &Path) -> BTreeMap<String, V> {
     std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn store(at: &Path, map: &BTreeMap<String, Vec<f64>>) {
+fn store<V: serde::Serialize>(at: &Path, map: &BTreeMap<String, V>) {
+    if let Some(dir) = at.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let tmp = at.with_extension("json.new");
     if serde_json::to_vec(map).is_ok_and(|b| std::fs::write(&tmp, b).is_ok()) {
         let _ = std::fs::rename(&tmp, at);
@@ -31,12 +41,32 @@ fn store(at: &Path, map: &BTreeMap<String, Vec<f64>>) {
 }
 
 fn edit_at(at: &Path, f: impl FnOnce(&mut BTreeMap<String, Vec<f64>>)) {
+    edit_any(at, f, |v: &Vec<f64>| !v.is_empty());
+}
+
+fn edit_any<V: serde::Serialize + serde::de::DeserializeOwned>(at: &Path, f: impl FnOnce(&mut BTreeMap<String, V>), keep: fn(&V) -> bool) {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut map = load(at);
     f(&mut map);
     // Forget clips that are gone (deleted, or moved outside Rec).
-    map.retain(|k, v| !v.is_empty() && Path::new(k).exists());
+    map.retain(|k, v| keep(v) && Path::new(k).exists());
     store(at, &map);
+}
+
+/// Stars or unstars a clip.
+pub fn star(clip: &Path, on: bool) {
+    edit_any(&stars_file(), |m: &mut BTreeMap<String, bool>| {
+        m.insert(key(clip), on);
+    }, |v| *v);
+}
+
+/// Starred clips, by `key`; check one with `is_starred`.
+pub fn starred() -> BTreeMap<String, bool> {
+    load(&stars_file())
+}
+
+pub fn is_starred(map: &BTreeMap<String, bool>, clip: &Path) -> bool {
+    map.get(&key(clip)).copied().unwrap_or(false)
 }
 
 /// Records `clip`'s kill times (replacing any it had).
@@ -58,13 +88,18 @@ pub fn of<'a>(map: &'a BTreeMap<String, Vec<f64>>, clip: &Path) -> &'a [f64] {
     map.get(&key(clip)).map(Vec::as_slice).unwrap_or(&[])
 }
 
-/// The clip was renamed: its markers follow it.
+/// The clip was renamed: its markers and star follow it.
 pub fn rename(from: &Path, to: &Path) {
     edit_at(&file(), |m| {
         if let Some(v) = m.remove(&key(from)) {
             m.insert(key(to), v);
         }
     });
+    edit_any(&stars_file(), |m: &mut BTreeMap<String, bool>| {
+        if let Some(v) = m.remove(&key(from)) {
+            m.insert(key(to), v);
+        }
+    }, |v| *v);
 }
 
 /// A trimmed copy of `src` from `start` to `end` s keeps the kills inside it.
@@ -123,13 +158,13 @@ mod tests {
             let v = m.remove(&super::key(&a)).unwrap();
             m.insert(super::key(&b), v);
         });
-        let map = super::load(&index);
+        let map = super::load::<Vec<f64>>(&index);
         assert_eq!(super::of(&map, &b), [3.0, 12.5]);
         // Case doesn't matter on Windows.
         assert_eq!(super::of(&map, Path::new(&b.to_string_lossy().to_uppercase())), [3.0, 12.5]);
         std::fs::remove_file(&b).unwrap();
         super::edit_at(&index, |_| {});
-        assert!(super::load(&index).is_empty());
+        assert!(super::load::<Vec<f64>>(&index).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

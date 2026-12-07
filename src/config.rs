@@ -12,6 +12,12 @@ pub struct Config {
     /// A second hotkey that saves a longer clip ("" = off).
     pub long_hotkey: String,
     pub long_clip_seconds: u32,
+    /// Starts and stops a full recording, like OBS ("" = off). Recordings come from
+    /// the same buffer, so they cost nothing extra while they run.
+    pub record_hotkey: String,
+    /// Only keep the buffer running while a game is (fullscreen app, until it closes).
+    /// Saves the graphics card and disk the work of recording the desktop all day.
+    pub record_only_in_games: bool,
     /// Shrink saved clips to this height (1080, 720...) on the graphics card after
     /// saving. 0 = keep the recording's resolution.
     pub clip_height: u32,
@@ -81,6 +87,8 @@ impl Default for Config {
             clip_seconds: 30,
             long_hotkey: "F9".into(),
             long_clip_seconds: 120,
+            record_hotkey: "ctrl+F9".into(),
+            record_only_in_games: false,
             clip_height: 0,
             fps: 60,
             encoder: "auto".into(),

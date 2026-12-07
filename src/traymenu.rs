@@ -49,11 +49,12 @@ pub enum Cmd {
     Autostart,
     Settings,
     Quit,
+    Record,
 }
 
 impl Cmd {
     pub fn from(w: usize) -> Option<Cmd> {
-        [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit]
+        [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record]
             .into_iter()
             .find(|c| *c as usize == w)
     }
@@ -64,6 +65,8 @@ pub enum Recording {
     On,
     Starting,
     Off,
+    /// Waiting for a game (record_only_in_games).
+    Paused,
 }
 
 /// What the panel shows; filled in by the main loop each time it opens.
@@ -79,6 +82,15 @@ pub struct State {
     pub has_last: bool,
     pub auto_clip: bool,
     pub autostart: bool,
+    /// Record mode: seconds since the recording started, if one is running.
+    pub record: Option<u64>,
+    pub record_hotkey: String,
+}
+
+/// "12:34", or "1:02:03" past an hour.
+pub fn clock(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -100,11 +112,15 @@ struct Row {
 
 fn rows(s: &State) -> Vec<Row> {
     let row = |cmd, label, hint: &str, kind, enabled, gap| Row { cmd, label, hint: hint.into(), kind, enabled, gap };
-    let recording = s.recording != Recording::Off;
+    let recording = matches!(s.recording, Recording::On | Recording::Starting);
     let mut v = vec![row(Cmd::Save, "Save Clip", &s.hotkey, Kind::Plain, recording, false)];
     if let Some((key, _)) = &s.long {
         v.push(row(Cmd::SaveLong, "Save Long Clip", key, Kind::Plain, recording, false));
     }
+    v.push(match s.record {
+        Some(secs) => row(Cmd::Record, "Stop Recording", &clock(secs), Kind::Plain, true, false),
+        None => row(Cmd::Record, "Start Recording", &s.record_hotkey, Kind::Plain, true, false),
+    });
     v.extend([
         row(Cmd::LastClip, "Show Last Clip", "", Kind::Plain, s.has_last, false),
         row(Cmd::Open, "Open Rec", "", Kind::Plain, true, true),
@@ -427,14 +443,16 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
         let rect = |(x0, y0, x1, y1): crate::logo::Px, c: Rgb| fill(mem, (ox + x0) as i32, (oy + y0) as i32, (ox + x1) as i32, (oy + y1) as i32, c);
         let breathe = 0.45 + 0.55 * (0.5 + 0.5 * (t * 3.2).cos());
         let status = match p.state.recording {
+            _ if p.state.record.is_some() => mix(base, REC, breathe),
             Recording::On => mix(base, REC, breathe),
             Recording::Starting => mix(base, (226, 176, 92), breathe),
-            Recording::Off => (88, 88, 94),
+            Recording::Off | Recording::Paused => (88, 88, 94),
         };
         for r in brackets {
-            rect(r, INK);
+            rect(r, if p.state.record.is_some() { REC } else { INK });
         }
-        rect(dot, if p.state.recording == Recording::Off { (88, 88, 94) } else { mix(base, REC, 0.5 + 0.5 * breathe) });
+        let idle = matches!(p.state.recording, Recording::Off | Recording::Paused) && p.state.record.is_none();
+        rect(dot, if idle { (88, 88, 94) } else { mix(base, REC, 0.5 + 0.5 * breathe) });
 
         let tx = px(SIDE) + n + px(12.0);
         let title_font = make_font(px(14.5), 600, "Segoe UI Variable Display");
@@ -460,9 +478,11 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
         SelectObject(mem, small);
         SetTextColor(mem, rgb(LABEL_2));
         let what = match p.state.recording {
-            Recording::On => format!("Recording · Last {}s", p.state.clip_seconds),
+            _ if p.state.record.is_some() => format!("Recording · {}", clock(p.state.record.unwrap_or(0))),
+            Recording::On => format!("Ready · Last {}s", p.state.clip_seconds),
             Recording::Starting => "Starting".to_string(),
             Recording::Off => "Not Recording".to_string(),
+            Recording::Paused => "Paused · Waiting for a Game".to_string(),
         };
         let what = wide(&what);
         let mut r = RECT { left: tx + sq + px(8.0), top: mid - px(9.0), right: w - px(SIDE), bottom: mid + px(9.0) };
@@ -536,7 +556,7 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
 pub fn render_to_files(dir: &std::path::Path, scale: f32) {
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
-        let state = |recording, watching, has_last, auto_clip| State {
+        let state = |recording, watching, has_last, auto_clip, record| State {
             recording,
             clip_seconds: 30,
             hotkey: "F8".into(),
@@ -545,11 +565,14 @@ pub fn render_to_files(dir: &std::path::Path, scale: f32) {
             has_last,
             auto_clip,
             autostart: true,
+            record,
+            record_hotkey: "Ctrl+F9".into(),
         };
         let cases = [
-            (state(Recording::On, false, true, true), Some(0), 0.4),
-            (state(Recording::On, true, true, true), Some(4), 1.3),
-            (state(Recording::Off, false, false, false), Some(7), 0.0),
+            (state(Recording::On, false, true, true, None), Some(0), 0.4),
+            (state(Recording::On, true, true, true, Some(754)), Some(2), 1.3),
+            (state(Recording::Off, false, false, false, None), Some(7), 0.0),
+            (state(Recording::Paused, false, true, true, None), None, 0.0),
         ];
         for (i, (st, hover, t)) in cases.into_iter().enumerate() {
             let rows = rows(&st);
@@ -600,6 +623,8 @@ mod tests {
             has_last: false,
             auto_clip: true,
             autostart: false,
+            record: None,
+            record_hotkey: String::new(),
         }
     }
 
@@ -617,12 +642,12 @@ mod tests {
     #[test]
     fn keys_skip_rows_that_cant_be_picked() {
         let rows = rows(&state()); // no last clip yet: that row is off
-        assert!(!rows[1].enabled);
+        assert!(rows[1].cmd == Cmd::Record && rows[2].cmd == Cmd::LastClip && !rows[2].enabled);
         let n = rows.len();
         let mut p = Panel {
             state: state(),
             rows,
-            hover: Some(0),
+            hover: Some(1),
             glow: vec![0.0; n],
             knob: vec![0.0; n],
             opened: Instant::now(),
@@ -631,7 +656,7 @@ mod tests {
             x: 0,
             y: 0,
         };
-        assert_eq!(step(&p, 1), Some(2));
+        assert_eq!(step(&p, 1), Some(3));
         p.hover = Some(0);
         assert_eq!(step(&p, -1), Some(n - 1)); // wraps to Quit
         assert_eq!(row_at(&p, (HEAD + PAD + 1.0) as i32), Some(0));
@@ -640,7 +665,7 @@ mod tests {
 
     #[test]
     fn commands_round_trip() {
-        for c in [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit] {
+        for c in [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record] {
             assert_eq!(Cmd::from(c as usize), Some(c));
         }
         assert_eq!(Cmd::from(0), None);

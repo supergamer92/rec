@@ -24,18 +24,22 @@ pub struct Clip {
     pub key: String,
     /// Seconds into the clip where kills happened (see markers.rs).
     pub kills: Vec<f64>,
+    /// Starred: a favourite, which the storage limit never deletes.
+    pub starred: bool,
 }
 
 /// All .mp4 files in `root` and its immediate subfolders (one per game), newest first.
 pub fn list(root: &Path) -> Vec<Clip> {
     let mut out = Vec::new();
     let kills = crate::markers::all();
+    let stars = crate::markers::starred();
     let mut visit = |dir: &Path, game: &str| {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")) {
                 if let Some(mut c) = clip_info(&p, game) {
                     c.kills = crate::markers::of(&kills, &p).to_vec();
+                    c.starred = crate::markers::is_starred(&stars, &p);
                     out.push(c);
                 }
             }
@@ -70,6 +74,7 @@ pub fn clip_info(p: &Path, game: &str) -> Option<Clip> {
         height,
         key: format!("{:016x}", h.finish()),
         kills: Vec::new(),
+        starred: false,
     })
 }
 
@@ -281,6 +286,123 @@ fn run_with_progress(cmd: &mut std::process::Command, duration: f64, on_progress
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+/// Seconds of footage a montage keeps before and after each kill.
+const MONTAGE_BEFORE: f64 = 3.0;
+const MONTAGE_AFTER: f64 = 1.5;
+
+/// The stretches of a clip `duration` s long a montage keeps for `kills`: each
+/// kill with a little before and after, with stretches that touch merged.
+fn kill_windows(kills: &[f64], duration: f64) -> Vec<(f64, f64)> {
+    let mut k: Vec<f64> = kills.iter().copied().filter(|t| (0.0..=duration).contains(t)).collect();
+    k.sort_by(f64::total_cmp);
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for t in k {
+        let (a, b) = ((t - MONTAGE_BEFORE).max(0.0), (t + MONTAGE_AFTER).min(duration));
+        match out.last_mut() {
+            Some(last) if a <= last.1 + 0.5 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+fn has_audio(ffmpeg: &Path, file: &Path) -> bool {
+    let out = crate::recorder::ffmpeg_cmd(ffmpeg).arg("-hide_banner").arg("-i").arg(file).output();
+    out.is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("Audio:"))
+}
+
+/// A highlight video of every kill in `clips` (oldest clip first): each kill from a
+/// few seconds before to just after, back to back, at the size and frame rate of the
+/// biggest clip. Saved next to the clips (or in "Montages" when they're from
+/// different games), with markers where its kills are. Re-encoded on the graphics
+/// card where it can, since the cuts don't land on keyframes.
+pub fn montage(ffmpeg: &Path, clips: &[PathBuf], quality: u32, on_progress: impl Fn(f32)) -> Result<PathBuf> {
+    let markers = crate::markers::all();
+    let mut pieces = Vec::new(); // (clip, start, end, kills inside, relative to start)
+    let (mut w, mut h) = (0, 0);
+    for c in clips {
+        let Some((duration, cw, ch)) = mp4_info(c) else { continue };
+        let kills = crate::markers::of(&markers, c);
+        for (a, b) in kill_windows(kills, duration) {
+            let inside = kills.iter().filter(|t| (a..=b).contains(*t)).map(|t| t - a).collect::<Vec<_>>();
+            pieces.push((c.clone(), a, b, inside));
+        }
+        if !kill_windows(kills, duration).is_empty() && ch > h {
+            (w, h) = (cw, ch);
+        }
+    }
+    if pieces.is_empty() {
+        bail!("no kills in these clips");
+    }
+    let (w, h) = if w == 0 { (1920, 1080) } else { (w & !1, h & !1) };
+    let total: f64 = pieces.iter().map(|p| p.2 - p.1).sum();
+
+    // Where it goes: with the clips if they're all in one folder (one game).
+    let dirs: std::collections::BTreeSet<_> = pieces.iter().filter_map(|p| p.0.parent().map(Path::to_path_buf)).collect();
+    let root = crate::config::Config::load().0.output_dir;
+    let (dir, name) = match dirs.iter().next() {
+        Some(d) if dirs.len() == 1 => (d.clone(), d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Montage".into())),
+        _ => (root.join("Montages"), "Montage".to_string()),
+    };
+    std::fs::create_dir_all(&dir)?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    let out = dir.join(format!("{name} {stamp} montage.mp4"));
+    let tmp = dir.join(format!("{name} {stamp} montage.part.mp4"));
+
+    let mut last_err = String::new();
+    for enc in h264_encoders() {
+        let mut cmd = crate::recorder::ffmpeg_cmd(ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y"]);
+        let mut graph = String::new();
+        let mut inputs = 0;
+        let mut joins = String::new();
+        for (i, (clip, a, b, _)) in pieces.iter().enumerate() {
+            let len = b - a;
+            cmd.args(["-ss", &format!("{a:.3}"), "-t", &format!("{len:.3}"), "-i"]).arg(clip);
+            let v = inputs;
+            inputs += 1;
+            let audio = if has_audio(ffmpeg, clip) {
+                format!("[{v}:a:0]")
+            } else {
+                cmd.args(["-f", "lavfi", "-t", &format!("{len:.3}"), "-i", "anullsrc=r=48000:cl=stereo"]);
+                inputs += 1;
+                format!("[{}:a]", inputs - 1)
+            };
+            let fade_out = (len - 0.06).max(0.0);
+            graph.push_str(&format!(
+                "[{v}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60,format=yuv420p,setpts=PTS-STARTPTS[v{i}];                 {audio}aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,afade=t=in:d=0.04,afade=t=out:st={fade_out:.3}:d=0.06[a{i}];"
+            ));
+            joins.push_str(&format!("[v{i}][a{i}]"));
+        }
+        graph.push_str(&format!("{joins}concat=n={}:v=1:a=1[v][a]", pieces.len()));
+        cmd.args(["-filter_complex", &graph, "-map", "[v]", "-map", "[a]", "-c:v", enc]);
+        let q = quality.to_string();
+        match enc {
+            "h264_nvenc" => cmd.args(["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", &q, "-b:v", "0"]),
+            "libx264" => cmd.args(["-preset", "veryfast", "-crf", &q]),
+            _ => cmd.args(["-q:v", &q]),
+        };
+        cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]).arg(&tmp);
+        match run_with_progress(&mut cmd, total, &on_progress, |_| {}) {
+            Ok(()) => {
+                std::fs::rename(&tmp, &out)?;
+                // Its kills, where they landed.
+                let mut at = 0.0;
+                let mut kills = Vec::new();
+                for (_, a, b, inside) in &pieces {
+                    kills.extend(inside.iter().map(|t| at + t));
+                    at += b - a;
+                }
+                crate::markers::set(&out, &kills);
+                return Ok(out);
+            }
+            Err(e) => last_err = e,
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    bail!("couldn't make the montage: {last_err}")
 }
 
 /// A copy of `src` with the logo in the bottom right, for the clipboard. Saved clips
@@ -654,14 +776,15 @@ fn clip_files(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 }
 
 /// The clips to remove (oldest first) to get `root` under `limit` bytes, never `keep`.
-fn over_limit(files: &[(PathBuf, u64, std::time::SystemTime)], limit: u64, keep: &Path) -> Vec<PathBuf> {
+/// Starred clips count toward the limit but are never picked.
+fn over_limit(files: &[(PathBuf, u64, std::time::SystemTime)], limit: u64, keep: &Path, starred: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut total: u64 = files.iter().map(|c| c.1).sum();
     let mut out = Vec::new();
     for (p, size, _) in files {
         if total <= limit {
             break;
         }
-        if p != keep {
+        if p != keep && !starred(p) {
             total -= size;
             out.push(p.clone());
         }
@@ -675,7 +798,8 @@ pub fn enforce_limit(root: &Path, limit_gb: u32, keep: &Path) -> usize {
     if limit_gb == 0 {
         return 0;
     }
-    let doomed = over_limit(&clip_files(root), limit_gb as u64 * 1_073_741_824, keep);
+    let stars = crate::markers::starred();
+    let doomed = over_limit(&clip_files(root), limit_gb as u64 * 1_073_741_824, keep, |p| crate::markers::is_starred(&stars, p));
     let mut n = 0;
     for p in &doomed {
         match recycle(p) {
@@ -811,10 +935,14 @@ mod tests {
         let f = |n: &str, size: u64, t: u64| (PathBuf::from(n), size, UNIX_EPOCH + Duration::from_secs(t));
         // Oldest first, as clip_files returns them. 100 total, limit 50.
         let files = [f("a", 30, 1), f("b", 30, 2), f("c", 10, 3), f("new", 30, 4)];
-        assert_eq!(super::over_limit(&files, 50, Path::new("new")), [PathBuf::from("a"), PathBuf::from("b")]);
-        assert!(super::over_limit(&files, 100, Path::new("new")).is_empty());
+        let none = |_: &Path| false;
+        assert_eq!(super::over_limit(&files, 50, Path::new("new"), none), [PathBuf::from("a"), PathBuf::from("b")]);
+        assert!(super::over_limit(&files, 100, Path::new("new"), none).is_empty());
         // Even if the new clip alone is over the limit, it stays.
-        assert_eq!(super::over_limit(&files, 0, Path::new("new")).len(), 3);
+        assert_eq!(super::over_limit(&files, 0, Path::new("new"), none).len(), 3);
+        // A starred clip is never picked: the next oldest goes instead.
+        let star_a = |p: &Path| p == Path::new("a");
+        assert_eq!(super::over_limit(&files, 50, Path::new("new"), star_a), [PathBuf::from("b"), PathBuf::from("c")]);
     }
 }
 
@@ -834,5 +962,48 @@ mod bench {
         super::with_logo(ffmpeg, &clip, 23, false, |_| {}).unwrap();
         println!("again (cached): {:.3}s", t.elapsed().as_secs_f32());
         let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    }
+
+    #[test]
+    fn montage_keeps_each_kill_and_merges_close_ones() {
+        let w = super::kill_windows(&[10.0, 12.0, 30.0, 1.0, 59.5], 60.0);
+        assert_eq!(w, vec![(0.0, 2.5), (7.0, 13.5), (27.0, 31.5), (56.5, 60.0)]);
+        assert!(super::kill_windows(&[], 60.0).is_empty());
+    }
+
+    /// Run alone with APPDATA and LOCALAPPDATA pointed at empty folders (it writes
+    /// kill markers and reads settings there):
+    /// `cargo test montage_of_two_clips -- --ignored`
+    #[test]
+    #[ignore]
+    fn montage_of_two_clips() {
+        let ffmpeg = crate::recorder::find_ffmpeg(&crate::config::Config::default()).unwrap();
+        let dir = std::env::temp_dir().join(format!("rec-montage-{}", std::process::id())).join("Game");
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, size: &str, audio: bool| {
+            let p = dir.join(name);
+            let mut cmd = crate::recorder::ffmpeg_cmd(&ffmpeg);
+            cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=size={size}:rate=60")]);
+            if audio {
+                cmd.args(["-f", "lavfi", "-i", "sine=f=330", "-c:a", "aac"]);
+            }
+            assert!(cmd.args(["-t", "20", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(&p).status().unwrap().success());
+            p
+        };
+        let a = make("Game 2026-01-01 10-00-00.mp4", "1280x720", true);
+        let b = make("Game 2026-01-01 10-05-00.mp4", "640x360", false);
+        crate::markers::set(&a, &[5.0, 6.0, 15.0]);
+        crate::markers::set(&b, &[10.0]);
+        let out = super::montage(&ffmpeg, &[a, b], 23, |_| {}).unwrap();
+        let (d, w, h) = super::mp4_info(&out).unwrap();
+        // a: 2-7.5 and 12-16.5 (10 s); b: 7-11.5 (4.5 s).
+        assert!((d - 14.5).abs() < 0.3, "{d}");
+        assert_eq!((w, h), (1280, 720));
+        assert!(super::has_audio(&ffmpeg, &out));
+        let kills = crate::markers::of(&crate::markers::all(), &out).to_vec();
+        assert_eq!(kills.len(), 4, "{kills:?}");
+        assert!((kills[0] - 3.0).abs() < 0.01 && (kills[2] - 8.5).abs() < 0.01 && (kills[3] - 13.0).abs() < 0.01, "{kills:?}");
+        assert_eq!(out.parent(), Some(dir.as_path()));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

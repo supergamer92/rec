@@ -39,21 +39,23 @@ pub struct Shared {
     pub active: AtomicBool,
     /// Name of the game the pending kills happened in (for the clip's file name).
     pub game: Mutex<String>,
-    /// When recent kills happened (wall clock), for the markers on saved clips.
-    kills: Mutex<VecDeque<std::time::SystemTime>>,
 }
 
+/// When recent kills happened (wall clock), for the markers on saved clips and
+/// recordings. Global, so a settings reload mid-recording keeps them.
+static KILLS: Mutex<VecDeque<std::time::SystemTime>> = Mutex::new(VecDeque::new());
+
 impl Shared {
-    /// Kills seen in the last 15 minutes (longer than any clip).
+    /// Kills seen in the last 6 hours (longer than any clip or recording).
     pub fn recent_kills(&self) -> Vec<std::time::SystemTime> {
-        self.kills.lock().unwrap().iter().copied().collect()
+        KILLS.lock().unwrap().iter().copied().collect()
     }
 
     fn note_kill(&self, at: Instant) {
         let when = std::time::SystemTime::now() - Instant::now().saturating_duration_since(at);
-        let mut k = self.kills.lock().unwrap();
+        let mut k = KILLS.lock().unwrap();
         k.push_back(when);
-        let cutoff = std::time::SystemTime::now() - Duration::from_secs(15 * 60);
+        let cutoff = std::time::SystemTime::now() - Duration::from_secs(6 * 3600);
         while k.front().is_some_and(|t| *t < cutoff) {
             k.pop_front();
         }
@@ -104,7 +106,6 @@ pub fn spawn(
         ring: Mutex::new(VecDeque::new()),
         active: AtomicBool::new(false),
         game: Mutex::new(String::new()),
-        kills: Mutex::new(VecDeque::new()),
     });
     if !cfg.auto_clip {
         return shared;

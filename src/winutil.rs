@@ -195,3 +195,14 @@ fn sanitize(s: &str) -> String {
         .collect();
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(['.', ' ']).to_string()
 }
+
+/// Free bytes on the drive holding `path`.
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    (ok != 0).then_some(free)
+}

@@ -462,8 +462,28 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                 "root": root,
                 "hotkey": cfg.hotkey,
                 "clipSeconds": cfg.clip_seconds,
+                "recordHotkey": cfg.record_hotkey,
                 "running": recorder_running(),
+                "recording": recording_json(),
             }))
+        }
+        "recording" => Ok(recording_json()),
+        "toggleRecord" => {
+            anyhow::ensure!(recorder_running(), "Rec isn't running");
+            crate::signal(crate::RECORD_EVENT);
+            Ok(Value::Null)
+        }
+        "star" => {
+            let path = arg_path(args)?;
+            crate::markers::star(&path, args["on"].as_bool().unwrap_or(true));
+            Ok(Value::Null)
+        }
+        "montage" => {
+            let paths: Vec<PathBuf> = args["paths"].as_array().context("missing paths")?.iter().filter_map(|p| p.as_str().map(PathBuf::from)).collect();
+            let quality = Config::load().0.quality;
+            let tag = PathBuf::from("montage");
+            let out = clips::montage(&ffmpeg(shared)?, &paths, quality, progress(proxy, &tag))?;
+            info_json(&out)
         }
         "startRecorder" => {
             if !recorder_running() {
@@ -481,6 +501,10 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
         }
         "openFolder" => {
             let _ = std::process::Command::new("explorer").arg(&root).spawn();
+            Ok(Value::Null)
+        }
+        "openLogs" => {
+            let _ = std::process::Command::new("explorer").arg(crate::config::app_dir()).spawn();
             Ok(Value::Null)
         }
         "copy" => {
@@ -535,6 +559,8 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                 "hdr": crate::game::hdr(cfg.monitor),
                 "mics": mic_names(),
                 "onboarded": onboarded_flag().exists(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "logDir": crate::config::app_dir(),
             }))
         }
         "onboarded" => {
@@ -584,6 +610,15 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                     .map_err(|e| anyhow!("hotkey \"{}\" isn't valid: {e}", cfg.long_hotkey))?;
                 anyhow::ensure!(!cfg.long_hotkey.eq_ignore_ascii_case(&cfg.hotkey), "the two clip hotkeys need to be different");
             }
+            if !cfg.record_hotkey.is_empty() {
+                cfg.record_hotkey
+                    .parse::<global_hotkey::hotkey::HotKey>()
+                    .map_err(|e| anyhow!("hotkey \"{}\" isn't valid: {e}", cfg.record_hotkey))?;
+                anyhow::ensure!(
+                    !cfg.record_hotkey.eq_ignore_ascii_case(&cfg.hotkey) && !cfg.record_hotkey.eq_ignore_ascii_case(&cfg.long_hotkey),
+                    "the record hotkey needs to be different from the clip hotkeys"
+                );
+            }
             let text = toml::to_string_pretty(&cfg)?;
             std::fs::create_dir_all(crate::config::app_dir())?;
             std::fs::write(Config::path(), text)?; // the recorder picks this up live
@@ -620,7 +655,16 @@ fn info_json(path: &Path) -> Result<Value> {
     let game = path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut clip = clips::clip_info(path, &game).context("clip not found")?;
     clip.kills = crate::markers::of(&crate::markers::all(), path).to_vec();
+    clip.starred = crate::markers::is_starred(&crate::markers::starred(), path);
     Ok(clip_json(&clip))
+}
+
+/// Record mode, for the Record button: null, or how long it's been going.
+fn recording_json() -> Value {
+    match crate::buffer::current_recording().filter(|_| recorder_running()) {
+        Some(r) => json!({ "elapsed": r.elapsed().as_secs(), "app": r.app }),
+        None => Value::Null,
+    }
 }
 
 fn onboarded_flag() -> PathBuf {

@@ -3,40 +3,59 @@
 A lightweight replay-buffer clipper for Windows, written in Rust. It sits in the tray, always keeps the last N seconds, and saves them when you press a hotkey (F8 by default).
 
 ## Why it's light
-- **GPU capture → GPU encode.** Desktop Duplication (`ddagrab`) gives D3D11 textures that NVENC/AMF encode directly. Raw frames never go to the CPU.
-- **Saving costs nothing.** The buffer is 2s MPEG-TS chunks already encoded on disk, and a clip is a lossless stream-copy concat (no re-encode).
-- **No UI runtime.** A tray icon and a blocking Win32 message loop, with no Electron or webview.
+- **GPU capture → GPU encode.** Windows.Graphics.Capture (ffmpeg `gfxcapture`; Desktop Duplication as a fallback) hands D3D11 textures straight to NVENC/AMF/QSV. Raw frames never go through the CPU, and capture keeps going through exclusive fullscreen, alt-tabs and mode switches.
+- **Saving costs nothing.** The buffer is 2 s MPEG-TS chunks already encoded on disk; a clip is a lossless stream-copy join (no re-encode).
+- **Recording costs nothing extra either.** Record mode keeps the buffer's chunks instead of deleting them, so a 2-hour recording uses no more GPU or CPU than the replay buffer.
+- **No UI runtime in the background.** A tray icon and a blocking Win32 message loop. The clips window is a separate process that only exists while it's open.
 - **No orphan processes.** ffmpeg runs in a kill-on-close Job Object.
 
 Measured on an RTX 4060 at 1440p60 with system audio: rec ~0.03% CPU / 18 MB, ffmpeg ~0.3% CPU.
 
 ## Features
-- Replay buffer with hotkey (default F8), lossless instant save to MP4
-- Game audio + optional mic (mixed, or separate Game/Mic tracks), follows device changes
-- **Copy for Discord** (player button, card hover button, right-click, or D): clips over Discord's 10 MB free limit are shrunk on your GPU (resolution/fps picked from the bitrate that fits, ~5s for a 20s 1080p60 clip), then the file goes on your clipboard to paste. Clips that already fit are copied instantly; shrunk copies are cached in `%LOCALAPPDATA%\Rec\share` and cleaned up after 3 days. Nothing is uploaded.
-- **Sounds**: a real camera shutter (recorded Minolta SLR) the moment you press the clip hotkey, a quieter click for auto-clipped kills, a glass tap when something is copied. Volume in Settings; swap any of them by dropping `saved.wav` / `kill.wav` / `copied.wav` / `error.wav` into `%APPDATA%\Rec\sounds`. Sources (all CC0) in `assets/sounds/CREDITS.txt`.
-- **Hear My Mic** in Settings: live mic playback with a level meter, using the same device and volume as recording
-- Clips auto-named and filed by game: `Videos\Rec\<Game>\<Game> <date>.mp4`
-- In-game pop-up (gradient, countdown bar), hidden from capture so it never appears in clips
-- Survives fullscreen switches / UAC / resolution changes without losing the buffer
-- Settings apply live on save; Start with Windows toggle in the tray
-- **Clips window** (tray icon → left-click): grid with thumbnails + hover previews, filter by game, search, player with frame-accurate trim, Copy (paste straight into Discord), rename, delete to Recycle Bin, and a full settings page. It's a separate process that only exists while the window is open.
-- **Auto clips (Rainbow Six Siege):** saves a clip by itself when you get a kill. While Siege is focused, a tiny second capture watches only the crosshair area (64x64 at 15 fps) for Siege's red kill marker; kills close together become one clip (`<Game> <date> 2 kills.mp4`). Nothing runs when Siege isn't focused. Toggle and before/after seconds in Settings.
-- `rec.exe --save` triggers a clip from Stream Deck / macros / scripts
+**Capture**
+- Replay buffer with a hotkey (F8 by default), plus an optional long-clip hotkey (F9, 2 minutes)
+- **Record mode** (Ctrl+F9, the tray, or the clips window's Record button): starts and stops a full recording, like OBS. A recording survives settings changes; if Rec crashes or quits mid-recording, it's saved the next time it starts; it stops by itself before the disk fills up. A resolution change mid-recording carries on in a second file ("part 2").
+- **Only While Gaming** (Settings): pauses everything while no game is running, so the graphics card and disk rest on the desktop
+- Game audio (only the game's, or everything) + optional mic, mixed or also on separate tracks, following device changes; audio is lined up with the first video frame
+- Follows the game to whichever monitor it's on; survives fullscreen switches, UAC and resolution changes without losing the buffer
+- In-game pop-up, hidden from capture so it never shows up in clips
+- `rec.exe --save` saves a clip and `rec.exe --record` starts/stops recording, for Stream Deck, macro keys and scripts
+
+**Rainbow Six Siege**
+- **Auto clips:** saves the whole round by itself when you get enough kills in it (2+ by default). Kills are double-checked (red hit marker, +100 in the score feed, the "Kill" label, and a new row in the kill feed). Nothing runs when Siege isn't focused.
+- **Kill markers** on every clip and recording's timeline; hover previews start at the first kill
+
+**Clips window** (tray icon → left-click)
+- Grid with thumbnails and hover previews, filter by game, Kills and Starred views, search, sort
+- Player with frame-accurate trim, kill markers, ambient light behind the video
+- **Copy** (paste straight into Discord) and **Copy for Discord** (shrunk on the GPU to fit the 10 MB free limit). What you copy gets a small logo in the corner; saved clips stay clean. Copies are made ahead of time where possible, so they're usually instant. Nothing is uploaded.
+- **Stars:** starred clips are never deleted by the storage limit
+- **Select several clips** (Ctrl/Shift+click, Ctrl+A) to star, delete or turn into a montage
+- **Kill montage:** every kill in the chosen clips, a few seconds before to just after, back to back in one video (with its own kill markers)
+- Rename, delete to the Recycle Bin with Undo, and a full settings page
+
+**Everything else**
+- Sounds (CC0 recordings) when you clip, for kills, and when something is copied; swap any of them by dropping `saved.wav` / `kill.wav` / `copied.wav` / `error.wav` into `%APPDATA%\Rec\sounds`
+- Storage limit (oldest clips go to the Recycle Bin, starred ones never)
+- Crash safety: a crash is logged and recording restarts by itself
+- Per-user installer (`tools/package.ps1` → `dist\Rec Setup.exe`, no admin prompt), uninstall from Settings > Apps (keeps your clips)
 
 ## Use
 ```
 cargo build --release
 target\release\rec.exe
 ```
-Needs `ffmpeg.exe` (6.1+, with ddagrab) next to `rec.exe` or on PATH.
+Needs `ffmpeg.exe` (8.0+ for `gfxcapture`; 6.1+ works with Desktop Duplication) next to `rec.exe` or on PATH. `tools/package.ps1` builds the installer with ffmpeg inside.
 Clips go to `%USERPROFILE%\Videos\Rec`. Settings are in `%APPDATA%\Rec\config.toml` (hotkey, clip length, fps, encoder, quality, monitor, audio). The log is in `%APPDATA%\Rec\rec.log`.
 
 ## Layout
 - `recorder.rs`: ffmpeg pipeline, encoder auto-detect (NVENC → AMF → QSV → x264), restart supervisor
-- `buffer.rs`: rolling chunk buffer and clip saving
+- `buffer.rs`: rolling chunk buffer, clip saving and record mode
 - `audio.rs`: WASAPI loopback, plus a clock-driven feeder that pads silence so A/V stays in sync
 - `sounds.rs`: embedded sound effects, played from memory with PlaySound
 - `monitor.rs`: Hear My Mic (live mic playback + level meter)
-- `autoclip.rs`: kill-marker detector and auto-clip timing
+- `autoclip.rs`, `killfeed.rs`: Siege kill detection and round clips
+- `markers.rs`: kill markers and stars, kept in small JSON indexes next to the settings
+- `clips.rs`, `library.rs`, `ui/library.html`: the clips window (copies, trims, montages)
+- `install.rs`: the self-extracting installer and uninstaller
 - `main.rs`: tray, hotkey, message loop

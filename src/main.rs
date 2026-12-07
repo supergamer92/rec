@@ -60,8 +60,13 @@ enum Exit {
 }
 
 const SAVE_EVENT: &str = "Local\\clipr-save-clip\0";
+/// Starts or stops a recording (`rec.exe --record`, the clips window's Record button).
+pub const RECORD_EVENT: &str = "Local\\rec-toggle-record\0";
 const WM_REMOTE_SAVE: u32 = WM_APP + 2;
 const WM_REMOTE_QUIT: u32 = WM_APP + 8;
+const WM_REMOTE_RECORD: u32 = WM_APP + 9;
+/// A background thread (recording, kill detector...) crashed: rebuild everything.
+const WM_THREAD_PANIC: u32 = WM_APP + 10;
 
 fn run() -> Result<()> {
     #[cfg(debug_assertions)]
@@ -144,17 +149,12 @@ fn run() -> Result<()> {
         return library::run();
     }
     let wants_save = std::env::args().any(|a| a == "--save");
+    let wants_record = std::env::args().any(|a| a == "--record");
     if already_running() {
-        if wants_save {
-            // `clipr.exe --save`: ask the running instance for a clip (Stream Deck,
-            // macro keys, scripts...).
-            let name: Vec<u16> = SAVE_EVENT.encode_utf16().collect();
-            unsafe {
-                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
-                if !ev.is_null() {
-                    SetEvent(ev);
-                }
-            }
+        // `rec.exe --save` / `--record`: ask the running instance for a clip, or to
+        // start/stop recording (Stream Deck, macro keys, scripts...).
+        if wants_save || wants_record {
+            signal(if wants_save { SAVE_EVENT } else { RECORD_EVENT });
             return Ok(());
         }
         // Launched again from a shortcut / Start / the exe: Clipr is already
@@ -168,6 +168,8 @@ fn run() -> Result<()> {
     }
     listen_for_remote_save();
     listen_for(install::QUIT_EVENT, WM_REMOTE_QUIT);
+    listen_for(RECORD_EVENT, WM_REMOTE_RECORD);
+    catch_crashes();
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
     let job = Arc::new(job::Job::new().context("creating job object")?);
@@ -184,11 +186,31 @@ fn run() -> Result<()> {
     }
 
     let mut cache = Cache::default();
+    let mut crashes: Vec<Instant> = Vec::new();
     loop {
-        match session(&job, overlay, menu, &mut cache)? {
-            Exit::Quit => break,
-            Exit::Reload => log!("settings changed, reloading"),
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session(&job, overlay, menu, &mut cache)));
+        match run {
+            Ok(Ok(Exit::Quit)) => break,
+            Ok(Ok(Exit::Reload)) => log!("reloading"),
+            Ok(Err(e)) => return Err(e),
+            Err(_) => {
+                // Logged by the panic hook. Start over (a fresh buffer: the old one
+                // may be what broke), unless it keeps happening.
+                crashes.retain(|t| t.elapsed() < Duration::from_secs(120));
+                crashes.push(Instant::now());
+                if crashes.len() > 3 {
+                    anyhow::bail!("Rec keeps crashing. The log has the details: {}", config::app_dir().join("rec.log").display());
+                }
+                cache.format = None;
+                overlay.show(Tone::Error, "Rec hit a problem", "Recording restarted", None);
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
+    }
+    // Recordings left by a crash or reload may still be saving.
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while LEFT_SAVING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
     }
     log!("bye");
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("rec"));
@@ -248,14 +270,24 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
     );
     let keep_buffer = cache.format.as_deref() == Some(format.as_str());
     cache.format = Some(format);
+    let buffer_dir = std::env::temp_dir().join("rec").join("buffer");
+    if !keep_buffer {
+        // A recording from before (Rec crashed or closed while recording, or the new
+        // settings record differently): save what it has.
+        if let Some(aside) = buffer::take_recording(&buffer_dir) {
+            save_left_recording(&ffmpeg, &cfg, aside, overlay);
+        }
+    }
     let buffer = Arc::new(buffer::Buffer::new(
-        std::env::temp_dir().join("rec").join("buffer"),
+        buffer_dir,
         cfg.segment_seconds,
         cfg.longest_clip(),
         keep_buffer,
     )?);
 
     let stop = Arc::new(AtomicBool::new(false));
+    // If this session panics, its threads (and ffmpeg) still stop.
+    let _stop_on_unwind = StopOnDrop(stop.clone());
     let game_kind = if cfg.game_audio_only { audio::Kind::GameOnly } else { audio::Kind::Loopback };
     let game = cfg.game_audio.then(|| audio::spawn_source(game_kind, stop.clone()));
     let mic = cfg
@@ -311,11 +343,30 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
         }
     };
 
+    // Record mode's start/stop hotkey: optional, never one of the clip hotkeys.
+    let record_hotkey: Option<HotKey> = match cfg.record_hotkey.parse::<HotKey>() {
+        _ if cfg.record_hotkey.is_empty() => None,
+        Ok(hk) if [hotkey, long_hotkey].iter().flatten().any(|h| h.id() == hk.id()) => None,
+        Ok(hk) => match hotkey_mgr.register(hk) {
+            Ok(()) => Some(hk),
+            Err(e) => {
+                log!("can't register record hotkey {}: {e}", cfg.record_hotkey);
+                None
+            }
+        },
+        Err(e) => {
+            log!("invalid record hotkey '{}': {e}", cfg.record_hotkey);
+            None
+        }
+    };
+    let record_key = record_hotkey.map(|_| pretty_key(&cfg.record_hotkey)).unwrap_or_default();
+
     // Tray: left click opens the clips window, right click our menu panel.
     let tooltip = format!("{}: {} saves the last {}s", config::APP_NAME, cfg.hotkey, cfg.clip_seconds);
-    let _tray = TrayIconBuilder::new()
+    let tray_look = std::cell::Cell::new((buffer.recording().is_some(), recorder::paused()));
+    let tray = TrayIconBuilder::new()
         .with_tooltip(&tooltip)
-        .with_icon(make_icon())
+        .with_icon(make_icon(tray_look.get().0, tray_look.get().1))
         .build()
         .context("creating tray icon")?;
     log!("ready. {tooltip}");
@@ -328,6 +379,10 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
     // `skip_end`: leave off the newest seconds (a round clip ends at its last kill).
     let save = |seconds: u32, skip_end: u32, kills: u32| {
         let auto = kills > 0;
+        if recorder::paused() && buffer.segments().is_empty() {
+            overlay.show(Tone::Error, "Nothing to save", "Rec records while a game is running (Settings)", None);
+            return;
+        }
         if saving.swap(true, Ordering::SeqCst) {
             if auto {
                 // Don't lose an auto clip to a save in progress: retry when it's done.
@@ -420,6 +475,60 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
         });
     };
 
+    // Record mode: start, or stop and save. `why` says why it stopped by itself.
+    let rec_saving = Arc::new(AtomicBool::new(false));
+    let refresh_tray = || {
+        let look = (buffer.recording().is_some(), recorder::paused());
+        let tip = match buffer.recording() {
+            Some(r) => format!("{}: recording {}", config::APP_NAME, traymenu::clock(r.elapsed().as_secs())),
+            None if look.1 => format!("{}: paused until a game is running", config::APP_NAME),
+            None => tooltip.clone(),
+        };
+        let _ = tray.set_tooltip(Some(tip));
+        if look != tray_look.get() {
+            tray_look.set(look);
+            let _ = tray.set_icon(Some(make_icon(look.0, look.1)));
+        }
+    };
+    let toggle_record = |why: Option<&str>| {
+        if rec_saving.load(Ordering::SeqCst) {
+            return; // already stopping
+        }
+        if let Some(rec) = buffer.recording() {
+            rec_saving.store(true, Ordering::SeqCst);
+            log!("recording stopped after {}{}", traymenu::clock(rec.elapsed().as_secs()), why.map(|w| format!(" ({w})")).unwrap_or_default());
+            if cfg.sound {
+                sounds::play(sounds::Sound::Saved, cfg.sound_volume);
+            }
+            if cfg.notification || why.is_some() {
+                let detail = format!("{}Saving recording · {}", why.map(|w| format!("{w} · ")).unwrap_or_default(), traymenu::clock(rec.elapsed().as_secs()));
+                overlay.show(Tone::Busy, &rec.app, &detail, None);
+            }
+            let (buffer, ffmpeg, cfg, rec_saving, last_clip, detector) =
+                (buffer.clone(), ffmpeg.clone(), cfg.clone(), rec_saving.clone(), last_clip.clone(), autoclip.clone());
+            std::thread::spawn(move || {
+                let result = buffer.stop_recording(&ffmpeg, &recording_path(&cfg, &rec));
+                if let Some(f) = finish_recording(&cfg, overlay, &rec, result, &detector.recent_kills()) {
+                    *last_clip.lock().unwrap() = Some(f);
+                }
+                rec_saving.store(false, Ordering::SeqCst);
+            });
+        } else {
+            let fg = winutil::foreground_app_exe();
+            let app = fg.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Desktop".into());
+            let rec = buffer.start_recording(app, fg.map(|(_, p)| p));
+            log!("recording started ({}, from chunk {})", rec.app, rec.start);
+            if cfg.sound {
+                sounds::play(sounds::Sound::Kill, cfg.sound_volume);
+            }
+            if cfg.notification {
+                let how = if record_key.is_empty() { "Stop it from the tray".to_string() } else { format!("Press {record_key} to stop") };
+                overlay.show(Tone::Busy, "Recording", &how, None);
+            }
+        }
+        refresh_tray();
+    };
+
     // Blocking message loop: zero CPU while idle. A 2s timer checks config.toml.
     let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 2000, None) };
     let exit = unsafe {
@@ -434,6 +543,14 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
             if msg.message == WM_REMOTE_SAVE && msg.hwnd.is_null() {
                 save(cfg.clip_seconds, 0, 0);
                 continue;
+            }
+            if msg.message == WM_REMOTE_RECORD && msg.hwnd.is_null() {
+                toggle_record(None);
+                continue;
+            }
+            if msg.message == WM_THREAD_PANIC && msg.hwnd.is_null() {
+                overlay.show(Tone::Error, "Rec hit a problem", "Recording restarted", None);
+                break Exit::Reload;
             }
             if msg.message == autoclip::WM_AUTO_SAVE && msg.hwnd.is_null() {
                 let (seconds, skip_end) = autoclip::unpack(msg.wParam);
@@ -474,6 +591,7 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                         }
                     }
                     Some(Cmd::Quit) => break Exit::Quit,
+                    Some(Cmd::Record) => toggle_record(None),
                     None => {}
                 }
                 continue;
@@ -482,6 +600,11 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                 if Config::modified() != cfg_mtime {
                     break Exit::Reload;
                 }
+                // A long recording fills the disk: stop it while there's room to save.
+                if buffer.recording().is_some() && winutil::free_space(&std::env::temp_dir()).is_some_and(|b| b < 2 << 30) {
+                    toggle_record(Some("Disk almost full"));
+                }
+                refresh_tray();
                 continue;
             }
             TranslateMessage(&msg);
@@ -494,13 +617,18 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                 if long_hotkey.is_some_and(|hk| ev.id == hk.id()) && ev.state == HotKeyState::Pressed {
                     save(cfg.long_clip_seconds, 0, 0);
                 }
+                if record_hotkey.is_some_and(|hk| ev.id == hk.id()) && ev.state == HotKeyState::Pressed {
+                    toggle_record(None);
+                }
             }
             while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
                 match ev {
                     TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => open_library(),
                     TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, .. } => {
                         let state = traymenu::State {
-                            recording: recording_state(&buffer, started),
+                            recording: if recorder::paused() { traymenu::Recording::Paused } else { recording_state(&buffer, started) },
+                            record: buffer.recording().map(|r| r.elapsed().as_secs()),
+                            record_hotkey: record_key.clone(),
                             clip_seconds: cfg.clip_seconds,
                             hotkey: cfg.hotkey.clone(),
                             long: long_hotkey.map(|_| (cfg.long_hotkey.clone(), cfg.long_clip_seconds)),
@@ -523,9 +651,142 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
     while saving.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Quitting mid-recording saves it (a reload carries on recording instead).
+    if matches!(exit, Exit::Quit) && !rec_saving.load(Ordering::SeqCst) {
+        if let Some(rec) = buffer.recording() {
+            log!("quitting while recording: saving it");
+            let result = buffer.stop_recording(&ffmpeg, &recording_path(&cfg, &rec));
+            finish_recording(&cfg, overlay, &rec, result, &autoclip.recent_kills());
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while rec_saving.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     stop.store(true, Ordering::Relaxed);
     let _ = supervisor.join();
     Ok(exit)
+}
+
+/// Sets `stop` when dropped, including when a panic unwinds the session.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Crashes go in the log (with where they happened). A crash on a background thread
+/// (the recording, the kill detector...) restarts the session, since that thread is
+/// gone; one on the main thread is caught in `run`.
+fn catch_crashes() {
+    let main_thread = unsafe { GetCurrentThreadId() };
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        log!("crash on thread {}: {info}", thread.name().unwrap_or("?"));
+        if unsafe { GetCurrentThreadId() } != main_thread {
+            unsafe { PostThreadMessageW(main_thread, WM_THREAD_PANIC, 0, 0) };
+        }
+    }));
+}
+
+/// "ctrl+shift+F9" -> "Ctrl+Shift+F9".
+fn pretty_key(key: &str) -> String {
+    key.split('+')
+        .map(|p| {
+            let mut c = p.trim().chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join("+")
+}
+
+/// Where a recording is saved: like a clip, named for when it started.
+fn recording_path(cfg: &Config, rec: &buffer::Recording) -> PathBuf {
+    let dir = if cfg.folder_per_game { cfg.output_dir.join(&rec.app) } else { cfg.output_dir.clone() };
+    let when = chrono::DateTime::from_timestamp(rec.started as i64, 0)
+        .map(|t| t.with_timezone(&chrono::Local))
+        .unwrap_or_else(chrono::Local::now);
+    dir.join(format!("{} {} recording.mp4", rec.app, when.format("%Y-%m-%d %H-%M-%S")))
+}
+
+/// After a recording is saved: kill markers, the game's icon, the storage limit,
+/// and the pop-up. Returns the (first) file.
+fn finish_recording(
+    cfg: &Config,
+    overlay: Overlay,
+    rec: &buffer::Recording,
+    result: Result<Vec<(PathBuf, Option<std::time::SystemTime>)>>,
+    kills: &[std::time::SystemTime],
+) -> Option<PathBuf> {
+    match result {
+        Ok(files) => {
+            let mut seconds = 0.0;
+            let mut bytes = 0;
+            for (f, end) in &files {
+                log!("saved recording {}", f.display());
+                bytes += std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+                if let Some((duration, _, _)) = clips::mp4_info(f) {
+                    seconds += duration;
+                    if let Some(end) = end {
+                        let k = markers::offsets(kills, *end, duration);
+                        if !k.is_empty() {
+                            markers::set(f, &k);
+                        }
+                    }
+                }
+            }
+            if let Some(exe) = &rec.exe {
+                icons::ensure(&rec.app, exe);
+            }
+            let first = files[0].0.clone();
+            clips::enforce_limit(&cfg.output_dir, cfg.storage_limit_gb, &first);
+            if cfg.notification {
+                let size = if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / 1073741824.0) } else { format!("{} MB", bytes >> 20) };
+                let parts = if files.len() > 1 { format!(" · {} files", files.len()) } else { String::new() };
+                overlay.show(Tone::Success, &rec.app, &format!("Recording saved · {} · {size}{parts}", traymenu::clock(seconds as u64)), None);
+            }
+            Some(first)
+        }
+        Err(e) => {
+            log!("recording not saved: {e:#}");
+            overlay.show(Tone::Error, "Couldn't save the recording", &format!("{e:#}"), None);
+            None
+        }
+    }
+}
+
+/// Recordings being saved from a previous session (see `save_left_recording`).
+static LEFT_SAVING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Saves a recording left in `aside` (see `buffer::take_recording`), in the
+/// background, then deletes its chunks.
+fn save_left_recording(ffmpeg: &std::path::Path, cfg: &Config, aside: PathBuf, overlay: Overlay) {
+    let (ffmpeg, cfg) = (ffmpeg.to_path_buf(), cfg.clone());
+    LEFT_SAVING.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        if let Ok(b) = buffer::Buffer::new(aside.clone(), cfg.segment_seconds, 0, true) {
+            if let (Some(rec), Some((last, _))) = (b.recording(), b.segments().last().cloned()) {
+                log!("saving the recording left from before ({})", traymenu::clock(rec.elapsed().as_secs()));
+                let result = b.save_recording(&ffmpeg, &rec, last, &recording_path(&cfg, &rec));
+                finish_recording(&cfg, overlay, &rec, result, &[]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&aside);
+        LEFT_SAVING.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Signals a named event (`name` ends in a NUL) that the running instance listens for.
+fn signal(name: &str) {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    unsafe {
+        let ev = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if !ev.is_null() {
+            SetEvent(ev);
+        }
+    }
 }
 
 /// A named event other processes can signal; we turn it into a message on the
@@ -561,9 +822,9 @@ fn already_running() -> bool {
 
 /// The Clipr mark, drawn at the tray's exact size (16 px at 100%, 20 at 125%...)
 /// in the colours that suit the taskbar.
-fn make_icon() -> Icon {
+fn make_icon(recording: bool, paused: bool) -> Icon {
     let n = (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON) }).clamp(16, 64) as u32;
-    Icon::from_rgba(logo::rgba(n, winutil::taskbar_light()), n, n).expect("valid icon")
+    Icon::from_rgba(logo::tray(n, winutil::taskbar_light(), recording, paused), n, n).expect("valid icon")
 }
 
 /// Is the recording running? It is when a buffer chunk was written in the last few

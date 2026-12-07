@@ -34,14 +34,21 @@ pub fn shapes(n: u32) -> (Vec<Px>, Px) {
 
 /// `n`×`n` RGBA. `light` = drawn on a light surface (light taskbar): dark brackets.
 pub fn rgba(n: u32, light: bool) -> Vec<u8> {
-    let ink = if light { [28, 28, 30] } else { [239, 239, 239] };
+    tray(n, light, false, false)
+}
+
+/// The tray icon: the mark, all red while a recording runs (record mode), with a grey
+/// square while the buffer is paused (no game running).
+pub fn tray(n: u32, light: bool, recording: bool, paused: bool) -> Vec<u8> {
+    let ink = if recording { RED } else if light { [28, 28, 30] } else { [239, 239, 239] };
+    let fill = if paused && !recording { [128, 128, 134] } else { RED };
     let (brackets, dot) = shapes(n);
     let inside = |x: i64, y: i64, (x0, y0, x1, y1): Px| x >= x0 && x < x1 && y >= y0 && y < y1;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n as i64 {
         for x in 0..n as i64 {
             let px = if inside(x, y, dot) {
-                [RED[0], RED[1], RED[2], 255]
+                [fill[0], fill[1], fill[2], 255]
             } else if brackets.iter().any(|r| inside(x, y, *r)) {
                 [ink[0], ink[1], ink[2], 255]
             } else {
