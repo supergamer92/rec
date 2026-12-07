@@ -36,6 +36,8 @@ pub fn from_clipr(registry: bool) -> Vec<String> {
 
     if let Some(base) = env("APPDATA") {
         mv(base.join(OLD), base.join(APP_NAME), "settings");
+        // The old name's log came along; Rec writes rec.log.
+        let _ = std::fs::remove_file(base.join(APP_NAME).join("clipr.log"));
     }
     if let Some(base) = env("LOCALAPPDATA") {
         mv(base.join(OLD), base.join(APP_NAME), "cache");

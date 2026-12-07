@@ -587,7 +587,7 @@ fn share_shape(vbps: f64, src_h: u32) -> (u32, u32) {
 /// path. Clips that already fit are returned as-is (instant). Otherwise it
 /// re-encodes on the GPU at a bitrate computed from the duration, resized to
 /// suit that bitrate, and retries lower if the result still lands over.
-/// Copies live in %LOCALAPPDATA%\Clipr\share and are reused until the clip changes.
+/// Copies live in %LOCALAPPDATA%\Rec\share and are reused until the clip changes.
 pub fn share_discord(ffmpeg: &Path, src: &Path, on_progress: impl Fn(f32)) -> Result<PathBuf> {
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = BUSY.lock().unwrap_or_else(|e| e.into_inner());
@@ -688,10 +688,11 @@ pub fn share_discord(ffmpeg: &Path, src: &Path, on_progress: impl Fn(f32)) -> Re
     bail!("couldn't fit it under 10 MB ({last_err})")
 }
 
-/// Share copies are only needed until they're pasted: drop ones older than 3 days,
-/// and the oldest beyond 3 GB (opening clips makes logo'd copies ahead of time).
-fn cleanup_shares() {
-    const CAP: u64 = 3 << 30;
+/// Share copies are only needed until they're pasted: drop ones older than a day,
+/// and the oldest beyond 1 GB (opening clips makes logo'd copies ahead of time, each
+/// about as big as its clip). Also run when the clips window opens.
+pub fn cleanup_shares() {
+    const CAP: u64 = 1 << 30;
     let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = std::fs::read_dir(share_dir())
         .into_iter()
         .flatten()
@@ -715,7 +716,7 @@ fn cleanup_shares() {
 
 fn cleanup_old_shares() {
     let Ok(dirs) = std::fs::read_dir(share_dir()) else { return };
-    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 3600);
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
     for d in dirs.flatten() {
         let Ok(files) = std::fs::read_dir(d.path()) else { continue };
         for f in files.flatten() {

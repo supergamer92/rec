@@ -7,7 +7,7 @@
 //!
 //! Uninstalling keeps your clips and settings.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
@@ -43,15 +43,48 @@ fn shortcut() -> Option<PathBuf> {
     Some(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs").join(format!("{}.lnk", crate::config::APP_NAME)))
 }
 
-/// Marks the end of a packed setup: [rec.exe][deflated files...][index json][len u64][MAGIC].
+/// Marks the end of a packed setup: [rec.exe][compressed files...][index json][len u64][MAGIC].
+/// Unchanged since 0.2.0, whose updater checks it (and reads the index) before it
+/// runs a downloaded setup; what changed is said by `Index::format`.
 const MAGIC: &[u8; 8] = b"RECPACK1";
+
+/// `Index::format` for LZMA2 (xz's compression) after the x86 branch filter: makes
+/// ffmpeg ~35% smaller than 0.2.0's deflate (format 0), so downloads and updates are too.
+const LZMA2_BCJ: u32 = 2;
+
+/// xz -9's dictionary: 64 MB, which is also what unpacking needs.
+const DICT: u32 = 64 << 20;
+
+/// Compresses `r` into `w`; returns the compressed size.
+fn compress_to(mut r: impl std::io::Read, w: &mut impl std::io::Write) -> Result<u64> {
+    let mut opts = lzma_rust2::Lzma2Options::with_preset(9);
+    opts.lzma_options.dict_size = DICT;
+    let counted = CountingWriter { inner: w, n: 0 };
+    let mut enc = lzma_rust2::filter::bcj::BcjWriter::new_x86(lzma_rust2::Lzma2Writer::new(counted, opts), 0);
+    std::io::copy(&mut r, &mut enc)?;
+    let lz = enc.finish().map_err(|e| anyhow::anyhow!("compressing failed: {e}"))?;
+    Ok(lz.finish().map_err(|e| anyhow::anyhow!("compressing failed: {e}"))?.n)
+}
+
+/// Unpacks `len` compressed bytes of `r` into `w`; returns the unpacked size.
+fn decompress_to(r: impl std::io::Read, len: u64, w: &mut impl std::io::Write) -> Result<u64> {
+    let lz = lzma_rust2::Lzma2Reader::new(std::io::Read::take(r, len), DICT, None);
+    let mut dec = lzma_rust2::filter::bcj::BcjReader::new_x86(lz, 0);
+    Ok(std::io::copy(&mut dec, w).context("the setup is damaged. Download it again")?)
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
 struct Index {
     /// Length of the plain rec.exe at the start.
     exe: u64,
-    /// (name, offset, compressed length)
+    /// (name, offset, compressed length). Kept to three so 0.2.0 can read it.
     files: Vec<(String, u64, u64)>,
+    /// How `files` are compressed (0.2.0 didn't say: deflate).
+    #[serde(default)]
+    format: u32,
+    /// Each file's unpacked length, to check it came out whole.
+    #[serde(default)]
+    sizes: Vec<u64>,
 }
 
 /// `rec.exe --pack <out> <files...>`: writes a setup, this exe with `files`
@@ -65,14 +98,14 @@ pub fn pack(out: &Path, files: &[PathBuf]) -> Result<()> {
     };
     let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
     std::io::copy(&mut std::io::Read::take(std::fs::File::open(&me)?, exe), &mut w)?;
-    let mut idx = Index { exe, files: Vec::new() };
+    let mut idx = Index { exe, files: Vec::new(), format: LZMA2_BCJ, sizes: Vec::new() };
     let mut at = exe;
     for f in files {
         let name = f.file_name().context("file name")?.to_string_lossy().into_owned();
-        let mut enc = flate2::write::DeflateEncoder::new(CountingWriter { inner: &mut w, n: 0 }, flate2::Compression::best());
-        std::io::copy(&mut std::io::BufReader::new(std::fs::File::open(f)?), &mut enc)?;
-        let len = enc.finish()?.n;
+        let size = std::fs::metadata(f)?.len();
+        let len = compress_to(std::io::BufReader::new(std::fs::File::open(f)?), &mut w)?;
         idx.files.push((name, at, len));
+        idx.sizes.push(size);
         at += len;
     }
     let json = serde_json::to_vec(&idx)?;
@@ -163,16 +196,20 @@ fn install_files() -> Result<()> {
         stop_running(&exe);
         match index(&src) {
             Some(idx) => {
+                if idx.format != LZMA2_BCJ || idx.sizes.len() != idx.files.len() {
+                    bail!("this setup is from another version of Rec; download it again");
+                }
                 put(&exe, |w| {
                     std::io::copy(&mut std::fs::File::open(&src)?.take(idx.exe), w)?;
                     Ok(())
                 })?;
-                for (name, at, len) in &idx.files {
+                for ((name, at, len), size) in idx.files.iter().zip(&idx.sizes) {
                     put(&dest.join(name), |w| {
                         let mut f = std::fs::File::open(&src)?;
                         f.seek(SeekFrom::Start(*at))?;
-                        let mut dec = flate2::read::DeflateDecoder::new(std::io::BufReader::new(f.take(*len)));
-                        std::io::copy(&mut dec, w)?;
+                        if decompress_to(std::io::BufReader::new(f), *len, w)? != *size {
+                            bail!("the setup is damaged. Download it again");
+                        }
                         Ok(())
                     })?;
                 }
@@ -506,14 +543,67 @@ mod tests {
         assert_eq!(idx.files[0].0, "hello.txt");
         assert!(idx.files[0].2 < 200, "compressed");
         // inflate it back
-        use std::io::{Read, Seek, SeekFrom};
+        use std::io::{Seek, SeekFrom};
         let mut f = std::fs::File::open(&out).unwrap();
         f.seek(SeekFrom::Start(idx.files[0].1)).unwrap();
-        let mut back = String::new();
-        flate2::read::DeflateDecoder::new(f.take(idx.files[0].2)).read_to_string(&mut back).unwrap();
-        assert_eq!(back, "hello ".repeat(1000));
+        let mut back = Vec::new();
+        assert_eq!(super::decompress_to(&mut f, idx.files[0].2, &mut back).unwrap(), 6000);
+        assert_eq!(idx.sizes, [6000]);
+        assert_eq!(idx.format, super::LZMA2_BCJ);
+        assert_eq!(back, "hello ".repeat(1000).as_bytes());
         assert!(super::index(&std::env::current_exe().unwrap()).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 0.2.0's updater checks a download with its own `index`, which wants this
+    /// exact shape; a setup it can't read would stop updates for good.
+    #[test]
+    fn setups_stay_readable_by_0_2_0() {
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldIndex {
+            exe: u64,
+            files: Vec<(String, u64, u64)>,
+        }
+        let idx = super::Index { exe: 1, files: vec![("ffmpeg.exe".into(), 1, 2)], format: super::LZMA2_BCJ, sizes: vec![3] };
+        let json = serde_json::to_vec(&idx).unwrap();
+        assert!(serde_json::from_slice::<OldIndex>(&json).is_ok());
+        assert_eq!(super::MAGIC, b"RECPACK1");
+    }
+
+    /// A real exe comes back byte for byte. Set REC_PACK_FILE to try another
+    /// (like ffmpeg.exe).
+    #[test]
+    fn packs_an_exe_back_exactly() {
+        let file = std::env::var_os("REC_PACK_FILE").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::current_exe().unwrap());
+        let data = std::fs::read(&file).unwrap();
+        let mut packed = Vec::new();
+        let t = std::time::Instant::now();
+        let len = super::compress_to(&data[..], &mut packed).unwrap();
+        let packing = t.elapsed();
+        assert_eq!(len, packed.len() as u64);
+        let mut back = Vec::new();
+        let t = std::time::Instant::now();
+        assert_eq!(super::decompress_to(&packed[..], len, &mut back).unwrap(), data.len() as u64);
+        assert!(back == data, "round trip");
+        eprintln!("{}: {} -> {} bytes (packed in {packing:?}, unpacked in {:?})", file.display(), data.len(), len, t.elapsed());
+    }
+
+    /// REC_SETUP_FILE=dist\Rec Setup.exe REC_SETUP_DIR=dist\stage: checks a built
+    /// setup unpacks to exactly the files it was made from.
+    #[test]
+    fn a_built_setup_unpacks_exactly() {
+        let (Some(setup), Some(stage)) = (std::env::var_os("REC_SETUP_FILE"), std::env::var_os("REC_SETUP_DIR")) else { return };
+        let idx = super::index(std::path::Path::new(&setup)).expect("a setup");
+        use std::io::{Seek, SeekFrom};
+        for ((name, at, len), size) in idx.files.iter().zip(&idx.sizes) {
+            let mut f = std::fs::File::open(&setup).unwrap();
+            f.seek(SeekFrom::Start(*at)).unwrap();
+            let mut back = Vec::new();
+            assert_eq!(super::decompress_to(std::io::BufReader::new(f), *len, &mut back).unwrap(), *size);
+            assert!(back == std::fs::read(std::path::Path::new(&stage).join(name)).unwrap(), "{name}");
+            eprintln!("{name}: {len} -> {size} bytes, identical");
+        }
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let (cfg, _) = Config::load();
+    std::thread::spawn(clips::cleanup_shares);
     let shared = Arc::new(Shared {
         root: Mutex::new(cfg.output_dir.clone()),
         ffmpeg: Mutex::new(None),
