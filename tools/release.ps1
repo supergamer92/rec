@@ -14,24 +14,39 @@ $repo = (Select-String -Path (Join-Path $root 'src\update.rs') -Pattern 'pub con
 $ver = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $tag = "v$ver"
 
-gh auth status *> $null
-if ($LASTEXITCODE) { throw 'Sign in to GitHub first: gh auth login' }
-
-# First release: make the repo (public, so installed copies can download from it).
-gh repo view $repo *> $null
-if ($LASTEXITCODE) {
-    gh repo create $repo --public --add-readme --description 'Rec installers. Rec checks here for updates.'
-    if ($LASTEXITCODE) { throw "couldn't create $repo" }
+# Runs gh and says whether it worked, without its error output stopping the script
+# (Windows PowerShell treats a native command's stderr as an error).
+function Test-Gh {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & gh @args 2>&1 | Out-Null
+    $ok = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = $old
+    $ok
 }
 
-gh release view $tag --repo $repo *> $null
-if (-not $LASTEXITCODE) { throw "$tag is already out. Raise the version in Cargo.toml first." }
+# Runs gh, showing its output; throws `$why` if it fails.
+function Invoke-Gh([string]$why) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & gh @args 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $old
+    if ($code) { throw $why }
+}
+
+# Signed in with gh auth login, or a token in GH_TOKEN (public_repo scope is enough).
+if (-not (Test-Gh api user)) { throw 'Sign in to GitHub first: gh auth login (or set GH_TOKEN)' }
+
+# First release: make the repo (public, so installed copies can download from it).
+if (-not (Test-Gh repo view $repo)) {
+    Invoke-Gh "couldn't create $repo" repo create $repo --public --add-readme --description 'Rec installers. Rec checks here for updates.'
+}
+
+if (Test-Gh release view $tag --repo $repo) { throw "$tag is already out. Raise the version in Cargo.toml first." }
 
 & (Join-Path $PSScriptRoot 'package.ps1')
 $setup = Join-Path $root 'dist\Rec-Setup.exe'  # the name update.rs looks for
 Copy-Item (Join-Path $root 'dist\Rec Setup.exe') $setup -Force
 
 if (-not $Notes) { $Notes = "Rec $ver" }
-gh release create $tag $setup --repo $repo --title "Rec $ver" --notes $Notes
-if ($LASTEXITCODE) { throw 'upload failed' }
+Invoke-Gh 'upload failed' release create $tag $setup --repo $repo --title "Rec $ver" --notes $Notes
 "Released $tag to https://github.com/$repo/releases/tag/$tag"
