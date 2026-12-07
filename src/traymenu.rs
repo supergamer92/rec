@@ -50,11 +50,12 @@ pub enum Cmd {
     Settings,
     Quit,
     Record,
+    Update,
 }
 
 impl Cmd {
     pub fn from(w: usize) -> Option<Cmd> {
-        [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record]
+        [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record, Cmd::Update]
             .into_iter()
             .find(|c| *c as usize == w)
     }
@@ -85,6 +86,8 @@ pub struct State {
     /// Record mode: seconds since the recording started, if one is running.
     pub record: Option<u64>,
     pub record_hotkey: String,
+    /// A downloaded update's version, waiting for a restart.
+    pub update: Option<String>,
 }
 
 /// "12:34", or "1:02:03" past an hour.
@@ -130,6 +133,12 @@ fn rows(s: &State) -> Vec<Row> {
         row(Cmd::Settings, "Settings", "", Kind::Plain, true, false),
         row(Cmd::Quit, "Quit Rec", "", Kind::Quiet, true, true),
     ]);
+    if let Some(ver) = &s.update {
+        // Just above Quit.
+        let at = v.len() - 1;
+        v.insert(at, row(Cmd::Update, "Restart to Update", ver, Kind::Plain, true, true));
+        v[at + 1].gap = false;
+    }
     v
 }
 
@@ -567,6 +576,7 @@ pub fn render_to_files(dir: &std::path::Path, scale: f32) {
             autostart: true,
             record,
             record_hotkey: "Ctrl+F9".into(),
+            update: record.is_none().then(|| "0.3.0".to_string()),
         };
         let cases = [
             (state(Recording::On, false, true, true, None), Some(0), 0.4),
@@ -625,6 +635,7 @@ mod tests {
             autostart: false,
             record: None,
             record_hotkey: String::new(),
+            update: None,
         }
     }
 
@@ -665,7 +676,7 @@ mod tests {
 
     #[test]
     fn commands_round_trip() {
-        for c in [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record] {
+        for c in [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record, Cmd::Update] {
             assert_eq!(Cmd::from(c as usize), Some(c));
         }
         assert_eq!(Cmd::from(0), None);

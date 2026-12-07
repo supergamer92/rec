@@ -13,6 +13,7 @@ mod logo;
 mod markers;
 mod migrate;
 mod sounds;
+mod update;
 mod buffer;
 mod clips;
 mod config;
@@ -67,6 +68,11 @@ const WM_REMOTE_QUIT: u32 = WM_APP + 8;
 const WM_REMOTE_RECORD: u32 = WM_APP + 9;
 /// A background thread (recording, kill detector...) crashed: rebuild everything.
 const WM_THREAD_PANIC: u32 = WM_APP + 10;
+/// An update finished downloading (update.rs).
+const WM_UPDATE_READY: u32 = WM_APP + 11;
+/// "Restart to Update" in the clips window.
+pub const UPDATE_EVENT: &str = "Local\\rec-update-now\0";
+const WM_REMOTE_UPDATE: u32 = WM_APP + 12;
 
 fn run() -> Result<()> {
     #[cfg(debug_assertions)]
@@ -166,10 +172,23 @@ fn run() -> Result<()> {
     for m in moved {
         log!("{m}");
     }
+    log!("Rec {}", update::current());
+    // Starting with Windows and an update is waiting: install it before anything
+    // starts recording (the setup starts Rec again).
+    if std::env::args().any(|a| a == "--background") && update::installed() {
+        if let Some(r) = update::ready() {
+            match update::apply(&r, false) {
+                Ok(()) => return Ok(()),
+                Err(e) => log!("update: {e:#}"),
+            }
+        }
+    }
     listen_for_remote_save();
     listen_for(install::QUIT_EVENT, WM_REMOTE_QUIT);
     listen_for(RECORD_EVENT, WM_REMOTE_RECORD);
+    listen_for(UPDATE_EVENT, WM_REMOTE_UPDATE);
     catch_crashes();
+    update::spawn_checker(unsafe { GetCurrentThreadId() }, WM_UPDATE_READY);
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
     let job = Arc::new(job::Job::new().context("creating job object")?);
@@ -475,6 +494,10 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
         });
     };
 
+    // A downloaded update, waiting for a restart (installed copies only).
+    let pending_update = std::cell::RefCell::new(if update::installed() { update::ready() } else { None });
+    let mut update_check = Instant::now();
+
     // Record mode: start, or stop and save. `why` says why it stopped by itself.
     let rec_saving = Arc::new(AtomicBool::new(false));
     let refresh_tray = || {
@@ -548,6 +571,20 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                 toggle_record(None);
                 continue;
             }
+            if msg.message == WM_UPDATE_READY && msg.hwnd.is_null() {
+                *pending_update.borrow_mut() = update::ready();
+                continue;
+            }
+            if msg.message == WM_REMOTE_UPDATE && msg.hwnd.is_null() {
+                if buffer.recording().is_some() || rec_saving.load(Ordering::SeqCst) {
+                    overlay.show(Tone::Error, "Recording in progress", "Stop it first, then restart to update", None);
+                } else if let Some(r) = update::ready() {
+                    if let Err(e) = update::apply(&r, true) {
+                        overlay.show(Tone::Error, "Couldn't update", &format!("{e:#}"), None);
+                    }
+                }
+                continue;
+            }
             if msg.message == WM_THREAD_PANIC && msg.hwnd.is_null() {
                 overlay.show(Tone::Error, "Rec hit a problem", "Recording restarted", None);
                 break Exit::Reload;
@@ -592,6 +629,15 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                     }
                     Some(Cmd::Quit) => break Exit::Quit,
                     Some(Cmd::Record) => toggle_record(None),
+                    Some(Cmd::Update) => {
+                        if buffer.recording().is_some() || rec_saving.load(Ordering::SeqCst) {
+                            overlay.show(Tone::Error, "Recording in progress", "Stop it first, then restart to update", None);
+                        } else if let Some(r) = pending_update.borrow().as_ref() {
+                            if let Err(e) = update::apply(r, false) {
+                                overlay.show(Tone::Error, "Couldn't update", &format!("{e:#}"), None);
+                            }
+                        }
+                    }
                     None => {}
                 }
                 continue;
@@ -605,6 +651,18 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                     toggle_record(Some("Disk almost full"));
                 }
                 refresh_tray();
+                // An update waiting: put it in once you've been away for a while.
+                if update_check.elapsed() > Duration::from_secs(60) {
+                    update_check = Instant::now();
+                    let busy = saving.load(Ordering::SeqCst) || rec_saving.load(Ordering::SeqCst);
+                    if let Some(r) = pending_update.borrow().as_ref() {
+                        if !busy && update::quiet_moment(buffer.recording().is_some()) {
+                            if let Err(e) = update::apply(r, false) {
+                                log!("update: {e:#}");
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             TranslateMessage(&msg);
@@ -629,6 +687,7 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                             recording: if recorder::paused() { traymenu::Recording::Paused } else { recording_state(&buffer, started) },
                             record: buffer.recording().map(|r| r.elapsed().as_secs()),
                             record_hotkey: record_key.clone(),
+                            update: pending_update.borrow().as_ref().map(|r| r.version.clone()),
                             clip_seconds: cfg.clip_seconds,
                             hotkey: cfg.hotkey.clone(),
                             long: long_hotkey.map(|_| (cfg.long_hotkey.clone(), cfg.long_clip_seconds)),

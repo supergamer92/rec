@@ -584,6 +584,14 @@ body.in-settings .toolbar { padding-left: var(--pg-left); }
 .selbar .btn { height: 30px; }
 body.selecting .toasts { bottom: 76px; }
 .row .info { color: var(--label-2); }
+.row .info + .btn { margin-left: 12px; }
+/* An update is ready: a quiet row above the status. */
+.upd-btn { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px 0 13px; color: var(--label); font-weight: 500;
+  background: linear-gradient(90deg, rgba(95,191,143,.13), rgba(95,191,143,.02)); box-shadow: inset 2px 0 0 var(--good); transition: background .15s; }
+.upd-btn:hover { background: linear-gradient(90deg, rgba(95,191,143,.2), rgba(95,191,143,.04)); }
+.upd-btn svg { width: 14px; height: 14px; flex: none; color: var(--good); }
+.upd-btn span { margin-left: auto; font-size: 12px; color: var(--label-2); }
+.upd-btn[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) { .ob *, .ob-mark * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; } }
 
 /* ---------------------------------------------------------------- menus / alerts / toasts (materials) */
@@ -679,6 +687,7 @@ html.vt .theater.on { animation: none; }
   </label>
   <nav class="nav" id="nav" aria-label="Clips"></nav>
   <div class="side-foot">
+    <button class="upd-btn" id="upd-btn" hidden></button>
     <button class="rec-btn" id="rec-btn"></button>
     <div class="status" id="status"></div>
     <button class="nav-item" id="open-settings">
@@ -892,6 +901,7 @@ async function refresh() {
   try { r = await call('list'); } catch (e) { return; }
   const keyChanged = r.hotkey !== S.hotkey || r.clipSeconds !== S.clipSeconds;
   S.hotkey = r.hotkey; S.clipSeconds = r.clipSeconds; S.recordHotkey = r.recordHotkey;
+  paintUpdate(r.update);
   setStatus(r.running);
   if (!!r.recording !== !!S.rec || (r.recording && Math.abs(r.recording.elapsed - (S.rec.elapsed + (Date.now() - S.rec.at) / 1000)) > 3)) setRec(r.recording);
   else paintRec();
@@ -1172,6 +1182,23 @@ function deleteClips(list) {
       }, UNDO_MS);
     });
 }
+
+// ------------------------------------------------------------ updates
+// The recorder downloads updates by itself and puts them in when you've been away
+// for a while; this offers to do it now.
+function paintUpdate(v) {
+  S.update = v || null;
+  const b = $('#upd-btn');
+  b.hidden = !v;
+  if (v) {
+    b.title = `Rec ${v} is downloaded. Restart Rec to start using it`;
+    b.innerHTML = `<svg viewBox="0 0 16 16"><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13.5h10"/></svg>Update Ready<span>${esc(v)}</span>`;
+  }
+}
+async function restartToUpdate() {
+  try { await call('restartUpdate'); toast('Updating Rec'); } catch (e) { toast(e.message, true); }
+}
+$('#upd-btn').onclick = restartToUpdate;
 
 // ------------------------------------------------------------ record mode
 // Start/stop a full recording, like OBS. It runs in the recorder (from the same
@@ -1836,7 +1863,8 @@ const SECTIONS = () => [
     { key: '__autostart', label: 'Start with Windows', type: 'toggle' },
     { key: '__welcome', label: 'Welcome Tour', type: 'action', button: 'Show' },
     { key: '__logs', label: 'Logs', desc: 'What Rec has been doing, for when something goes wrong.', type: 'action', button: 'Open' },
-    { key: '__version', label: 'Version', type: 'info', text: `${S.version || ''}` },
+    { key: '__version', label: 'Version', desc: S.update ? `Rec ${S.update} is downloaded and goes in when Rec restarts.` : S.installed ? 'Updates download by themselves and go in while you\'re away.' : 'This copy isn\'t installed, so it doesn\'t update itself.',
+      type: 'info', text: `${S.version || ''}`, button: S.update ? 'Restart to Update' : S.installed ? 'Check Now' : null },
   ]},
 ];
 
@@ -1886,7 +1914,7 @@ $('#drawer-scrim').onclick = closeSettings;
 async function loadSettings() {
   try {
     const r = await call('settings');
-    S.mics = r.mics; S.hdr = !!r.hdr; S.version = r.version; S.saved = { ...r.config, __autostart: r.autostart }; S.cfg = { ...S.saved };
+    S.mics = r.mics; S.hdr = !!r.hdr; S.version = r.version; S.installed = !!r.installed; if (r.update) S.update = r.update; S.saved = { ...r.config, __autostart: r.autostart }; S.cfg = { ...S.saved };
     renderSettings(r.error);
   } catch (e) { toast(e.message, true); }
 }
@@ -1913,7 +1941,7 @@ function renderSettings(error) {
       else if (row.type === 'text') ctl = `<input class="text" ${lab} data-k="${row.key}" value="${esc(v)}" spellcheck="false">`;
       else if (row.type === 'listen') ctl = `<div class="meter${S.listening ? '' : ' idle'}" aria-hidden="true"><i id="mic-meter"></i></div><button class="switch${S.listening ? ' on' : ''}" role="switch" aria-checked="${S.listening}" ${lab} id="mic-listen"></button>`;
       else if (row.type === 'action') ctl = `<button class="btn" ${lab} data-act="${row.key}">${row.button}</button>`;
-      else if (row.type === 'info') ctl = `<span class="info num">${esc(row.text)}</span>`;
+      else if (row.type === 'info') ctl = `<span class="info num">${esc(row.text)}</span>${row.button ? `<button class="btn" data-act="${row.key}">${row.button}</button>` : ''}`;
       else if (row.type === 'hotkey') ctl = `<button class="hotkey" id="hk-${row.key}" data-hk="${row.key}" ${lab} aria-description="Press to record a new shortcut">${v ? prettyHotkey(v).map(p => `<kbd>${esc(p)}</kbd>`).join('<span style="color:var(--label-3)">+</span>') : '<span style="color:var(--label-3)">Off</span>'}</button>`;
       const off = row.when && !row.when(c);
       return `<div class="row${off ? ' disabled' : ''}"${off ? ' inert' : ''} data-row="${row.key}"><div class="l"><b id="lbl-${row.key}">${row.label}</b>${row.desc ? `<span>${row.desc}</span>` : ''}</div><div class="c">${ctl}</div></div>`;
@@ -1953,6 +1981,17 @@ function renderSettings(error) {
   body.querySelectorAll('input.text').forEach(el => el.oninput = () => { c[el.dataset.k] = el.type === 'number' ? +el.value : el.value; syncSaveBar(); });
   body.querySelectorAll('[data-hk]').forEach(el => el.onclick = () => listenHotkey(el.dataset.hk));
   body.querySelector('[data-act="__logs"]').onclick = () => call('openLogs');
+  const upd = body.querySelector('[data-act="__version"]');
+  if (upd) upd.onclick = async () => {
+    if (S.update) return restartToUpdate();
+    upd.disabled = true; upd.textContent = 'Checking…';
+    try {
+      const r = await call('checkUpdate');
+      if (r.update) { paintUpdate(r.update); toast(`Rec ${r.update} is ready`); }
+      else toast('Rec is up to date');
+    } catch (e) { toast(e.message, true); }
+    renderSettings();
+  };
   body.querySelector('[data-act="__welcome"]').onclick = () => { if (closeSettings(false)) showOnboarding(null, true); };
   syncSaveBar();
 }

@@ -23,6 +23,12 @@ fn quiet() -> bool {
     std::env::var_os("REC_QUIET_SETUP").is_some()
 }
 
+/// Run by Rec's auto-update (`Rec Setup.exe --update [--open]`): no message boxes,
+/// and Rec comes back in the tray (with the clips window too if `--open`).
+fn updating() -> bool {
+    std::env::args().any(|a| a == "--update")
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -113,7 +119,12 @@ fn index(exe: &Path) -> Option<Index> {
 
 /// Is this running copy a setup (has a payload)?
 pub fn is_setup() -> bool {
-    std::env::current_exe().ok().and_then(|e| index(&e)).is_some()
+    std::env::current_exe().ok().is_some_and(|e| is_setup_file(&e))
+}
+
+/// Is `file` a Rec setup (an exe with Rec's payload on its end)?
+pub fn is_setup_file(file: &Path) -> bool {
+    index(file).is_some()
 }
 
 /// Copies this exe (and ffmpeg, from the payload or from beside it) into place,
@@ -123,7 +134,13 @@ pub fn install() -> Result<()> {
     let r = install_files();
     if let Err(e) = &r {
         crate::log!("install failed: {e:#}");
-        if !quiet() {
+        if updating() {
+            // Don't leave the user without Rec: start whatever is installed.
+            let exe = dir().join("rec.exe");
+            if exe.exists() {
+                let _ = std::process::Command::new(&exe).arg("--background").current_dir(dir()).spawn();
+            }
+        } else if !quiet() {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
             let text = wide(&format!("Rec couldn't be installed.
 
@@ -191,7 +208,11 @@ fn install_files() -> Result<()> {
     if quiet() {
         return Ok(());
     }
-    std::process::Command::new(&exe).current_dir(&dest).spawn().context("starting Rec")?;
+    let mut start = std::process::Command::new(&exe);
+    if updating() && !std::env::args().any(|a| a == "--open") {
+        start.arg("--background"); // back in the tray, as it was
+    }
+    start.current_dir(&dest).spawn().context("starting Rec")?;
     Ok(())
 }
 

@@ -465,7 +465,18 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                 "recordHotkey": cfg.record_hotkey,
                 "running": recorder_running(),
                 "recording": recording_json(),
+                "update": crate::update::ready().filter(|_| crate::update::installed()).map(|r| r.version),
             }))
+        }
+        "restartUpdate" => {
+            anyhow::ensure!(recorder_running(), "Rec isn't running");
+            crate::signal(crate::UPDATE_EVENT);
+            Ok(Value::Null)
+        }
+        "checkUpdate" => {
+            anyhow::ensure!(crate::update::installed(), "This copy of Rec isn't installed, so it doesn't update itself");
+            let r = crate::update::check()?;
+            Ok(json!({ "update": r.map(|r| r.version) }))
         }
         "recording" => Ok(recording_json()),
         "toggleRecord" => {
@@ -560,6 +571,8 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                 "mics": mic_names(),
                 "onboarded": onboarded_flag().exists(),
                 "version": env!("CARGO_PKG_VERSION"),
+                "installed": crate::update::installed(),
+                "update": crate::update::ready().map(|r| r.version),
                 "logDir": crate::config::app_dir(),
             }))
         }
