@@ -1,0 +1,590 @@
+// Release builds are a tray app with no console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod autoclip;
+mod game;
+mod install;
+mod traymenu;
+mod killfeed;
+mod procaudio;
+mod icons;
+mod logo;
+mod markers;
+mod migrate;
+mod sounds;
+mod buffer;
+mod clips;
+mod config;
+mod job;
+mod library;
+mod log;
+mod monitor;
+mod overlay;
+mod recorder;
+mod winutil;
+
+use anyhow::{Context, Result};
+use config::Config;
+use global_hotkey::hotkey::HotKey;
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use overlay::{Overlay, Tone};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, KillTimer, MB_ICONERROR, MSG, MessageBoxW, PostThreadMessageW,
+    SetTimer, TranslateMessage, WM_APP, WM_TIMER,
+};
+
+fn main() {
+    if let Err(e) = run() {
+        log!("fatal: {e:#}");
+        let text: Vec<u16> = format!("{e:#}\0").encode_utf16().collect();
+        let caption: Vec<u16> = format!("{}\0", config::APP_NAME).encode_utf16().collect();
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR) };
+        std::process::exit(1);
+    }
+}
+
+enum Exit {
+    Quit,
+    Reload,
+}
+
+const SAVE_EVENT: &str = "Local\\clipr-save-clip\0";
+const WM_REMOTE_SAVE: u32 = WM_APP + 2;
+const WM_REMOTE_QUIT: u32 = WM_APP + 8;
+
+fn run() -> Result<()> {
+    #[cfg(debug_assertions)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("--render-toasts") {
+            let dir = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| ".".into()));
+            let scale = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            overlay::render_to_files(&dir, args.get(3).map(PathBuf::from), scale);
+            return Ok(());
+        }
+        if args.get(1).map(String::as_str) == Some("--render-tray") {
+            let dir = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| ".".into()));
+            traymenu::render_to_files(&dir, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.0));
+            return Ok(());
+        }
+        if args.get(1).map(String::as_str) == Some("--migrate-test") {
+            // Point APPDATA/LOCALAPPDATA/USERPROFILE at fake folders first.
+            for m in migrate::from_clipr(false) {
+                println!("{m}");
+            }
+            return Ok(());
+        }
+        if args.get(1).map(String::as_str) == Some("--detect-file") {
+            // Replays a Siege recording through the kill detector (same crop, scale,
+            // marker test and debounce as live). Optional 3rd arg: dir for hit frames.
+            let ffmpeg = recorder::find_ffmpeg(&config::Config::default())?;
+            use std::path::Path;
+            let video = Path::new(args.get(2).context("video")?);
+            let markers = autoclip::simulate_file(&ffmpeg, video, args.get(3).map(Path::new))?;
+            let kills = killfeed::simulate_file(&ffmpeg, video, markers, std::env::var_os("REC_VERBOSE").is_some())?;
+            // Then as rounds, with the default settings: what would be saved.
+            let d = config::Config::default();
+            let mut rounds = autoclip::Rounds::new(d.auto_clip_min_kills, d.auto_clip_before, d.auto_clip_after);
+            let t0 = Instant::now();
+            let at = |s: f32| t0 + Duration::from_secs_f32(s);
+            let mut kills = kills;
+            kills.sort_by(|a, b| a.total_cmp(b));
+            let end = kills.last().copied().unwrap_or(0.0) + 300.0;
+            let (mut k, mut s) = (0, 0.0f32);
+            while s < end {
+                while k < kills.len() && kills[k] <= s {
+                    if let Some(due) = rounds.kill(at(kills[k]), at(s)) {
+                        println!("  round over at {s:.0}s: {due:?}");
+                    }
+                    k += 1;
+                }
+                if let Some(due) = rounds.tick(at(s)) {
+                    println!("  round over at {s:.0}s: {due:?}");
+                }
+                s += 0.25;
+            }
+            return Ok(());
+        }
+        if args.get(1).map(String::as_str) == Some("--detect-test") {
+            // Raw 64x64 rgb24 frames (as the detector's ffmpeg produces) -> hit per frame.
+            let data = std::fs::read(args.get(2).context("file")?)?;
+            let hits: String = data.chunks_exact(64 * 64 * 3).map(|f| if autoclip::is_marker(f) { '1' } else { '0' }).collect();
+            println!("{hits}");
+            return Ok(());
+        }
+    }
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("--pack") {
+            // tools/package.ps1: `rec.exe --pack "Rec Setup.exe" ffmpeg.exe ...`
+            let out = args.get(2).context("--pack <out> <files...>")?;
+            let files: Vec<std::path::PathBuf> = args[3..].iter().map(Into::into).collect();
+            return install::pack(std::path::Path::new(out), &files);
+        }
+    }
+    if std::env::args().any(|a| a == "--install") || install::is_setup() {
+        return install::install(); // Rec Setup.exe, or by hand
+    }
+    if std::env::args().any(|a| a == "--uninstall") {
+        return install::uninstall(); // from Settings > Apps
+    }
+    if std::env::args().any(|a| a == "--library") {
+        // The clips window: a separate, short-lived process (see library.rs).
+        return library::run();
+    }
+    let wants_save = std::env::args().any(|a| a == "--save");
+    if already_running() {
+        if wants_save {
+            // `clipr.exe --save`: ask the running instance for a clip (Stream Deck,
+            // macro keys, scripts...).
+            let name: Vec<u16> = SAVE_EVENT.encode_utf16().collect();
+            unsafe {
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+                if !ev.is_null() {
+                    SetEvent(ev);
+                }
+            }
+            return Ok(());
+        }
+        // Launched again from a shortcut / Start / the exe: Clipr is already
+        // recording in the tray, so show the clips window (or focus it).
+        return library::run();
+    }
+    let moved = migrate::from_clipr(true); // the app used to be called Clipr
+    log::init(); // only the primary instance owns the log file
+    for m in moved {
+        log!("{m}");
+    }
+    listen_for_remote_save();
+    listen_for(install::QUIT_EVENT, WM_REMOTE_QUIT);
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
+    let job = Arc::new(job::Job::new().context("creating job object")?);
+    let overlay = overlay::create();
+    let menu = traymenu::create();
+    if winutil::autostart_enabled() {
+        winutil::set_autostart(true); // keep the path current if the exe moved
+    }
+
+    // Opened by hand: show the clips window too. Windows startup passes
+    // --background and stays quietly in the tray.
+    if !wants_save && !std::env::args().any(|a| a == "--background") {
+        open_library();
+    }
+
+    let mut cache = Cache::default();
+    loop {
+        match session(&job, overlay, menu, &mut cache)? {
+            Exit::Quit => break,
+            Exit::Reload => log!("settings changed, reloading"),
+        }
+    }
+    log!("bye");
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("rec"));
+    Ok(())
+}
+
+/// Survives settings reloads so a reload is near-instant and keeps the buffer.
+#[derive(Default)]
+struct Cache {
+    /// (ffmpeg_path setting, resolved ffmpeg)
+    ffmpeg: Option<(Option<PathBuf>, PathBuf)>,
+    /// (encoder setting, monitor, detected encoder)
+    encoder: Option<(String, u32, String)>,
+    /// Everything that affects the format of buffer chunks.
+    format: Option<String>,
+}
+
+/// Everything that depends on settings lives here. Changing config.toml ends the
+/// session and starts a fresh one.
+fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cache: &mut Cache) -> Result<Exit> {
+    let (cfg, cfg_error) = Config::load();
+    let cfg_mtime = Config::modified();
+    log!("config: {}", Config::path().display());
+    if let Some(e) = cfg_error {
+        overlay.show(Tone::Error, "Settings file has an error", &format!("Using defaults: {e}"), None);
+    }
+
+    let ffmpeg = match &cache.ffmpeg {
+        Some((setting, path)) if *setting == cfg.ffmpeg_path => path.clone(),
+        _ => {
+            let path = recorder::find_ffmpeg(&cfg)?;
+            cache.ffmpeg = Some((cfg.ffmpeg_path.clone(), path.clone()));
+            path
+        }
+    };
+    let encoder = match &cache.encoder {
+        Some((setting, monitor, enc)) if *setting == cfg.encoder && *monitor == cfg.monitor => enc.clone(),
+        _ => {
+            recorder::init_capture(&ffmpeg);
+            let enc = recorder::detect_encoder(&ffmpeg, &cfg);
+            cache.encoder = Some((cfg.encoder.clone(), cfg.monitor, enc.clone()));
+            enc
+        }
+    };
+    log!("ffmpeg: {}  encoder: {encoder}", ffmpeg.display());
+    // The clips window reads this to trim on the same (GPU) encoder.
+    let _ = std::fs::write(config::app_dir().join("encoder.txt"), &encoder);
+
+    let audio_channels = match (cfg.game_audio, cfg.microphone) {
+        (true, true) if cfg.separate_audio_tracks => 6,
+        (false, false) => 0,
+        _ => 2,
+    };
+    let format = format!(
+        "{encoder}|{}|{}|{}|{}|{}|{audio_channels}",
+        cfg.fps, cfg.quality, cfg.monitor, cfg.draw_mouse, cfg.segment_seconds
+    );
+    let keep_buffer = cache.format.as_deref() == Some(format.as_str());
+    cache.format = Some(format);
+    let buffer = Arc::new(buffer::Buffer::new(
+        std::env::temp_dir().join("rec").join("buffer"),
+        cfg.segment_seconds,
+        cfg.longest_clip(),
+        keep_buffer,
+    )?);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let game_kind = if cfg.game_audio_only { audio::Kind::GameOnly } else { audio::Kind::Loopback };
+    let game = cfg.game_audio.then(|| audio::spawn_source(game_kind, stop.clone()));
+    let mic = cfg
+        .microphone
+        .then(|| audio::spawn_source(audio::Kind::Mic(cfg.microphone_device.clone()), stop.clone()));
+    let mix = (game.is_some() || mic.is_some()).then(|| audio::Mix {
+        game,
+        mic,
+        game_volume: cfg.game_volume,
+        mic_volume: cfg.microphone_volume,
+        separate_tracks: cfg.separate_audio_tracks,
+    });
+    let supervisor = {
+        let (cfg, ffmpeg, encoder, buffer, job, stop) =
+            (cfg.clone(), ffmpeg.clone(), encoder.clone(), buffer.clone(), job.clone(), stop.clone());
+        std::thread::spawn(move || recorder::supervise(cfg, ffmpeg, encoder, buffer, mix, job, stop))
+    };
+
+    let autoclip = autoclip::spawn(&cfg, ffmpeg.clone(), buffer.clone(), job.clone(), stop.clone(), unsafe { GetCurrentThreadId() });
+
+    // Hotkey. A bad/taken hotkey isn't fatal: the tray menu still works.
+    let hotkey_mgr = GlobalHotKeyManager::new().context("creating hotkey manager")?;
+    let hotkey: Option<HotKey> = match cfg.hotkey.parse::<HotKey>() {
+        Ok(hk) => match hotkey_mgr.register(hk) {
+            Ok(()) => Some(hk),
+            Err(e) => {
+                log!("can't register hotkey {}: {e}", cfg.hotkey);
+                overlay.show(Tone::Error, &format!("Hotkey {} is taken", cfg.hotkey), "Another app is using it. Pick a new one in Settings", None);
+                None
+            }
+        },
+        Err(e) => {
+            log!("invalid hotkey '{}': {e}", cfg.hotkey);
+            overlay.show(Tone::Error, &format!("Invalid hotkey \"{}\"", cfg.hotkey), "Set a new one in Settings", None);
+            None
+        }
+    };
+
+    // The long-clip hotkey: optional, and never the same key as the main one.
+    let long_hotkey: Option<HotKey> = match cfg.long_hotkey.parse::<HotKey>() {
+        _ if cfg.long_hotkey.is_empty() => None,
+        Ok(hk) if hotkey.is_some_and(|h| h.id() == hk.id()) => None,
+        Ok(hk) => match hotkey_mgr.register(hk) {
+            Ok(()) => Some(hk),
+            Err(e) => {
+                log!("can't register long-clip hotkey {}: {e}", cfg.long_hotkey);
+                None
+            }
+        },
+        Err(e) => {
+            log!("invalid long-clip hotkey '{}': {e}", cfg.long_hotkey);
+            None
+        }
+    };
+
+    // Tray: left click opens the clips window, right click our menu panel.
+    let tooltip = format!("{}: {} saves the last {}s", config::APP_NAME, cfg.hotkey, cfg.clip_seconds);
+    let _tray = TrayIconBuilder::new()
+        .with_tooltip(&tooltip)
+        .with_icon(make_icon())
+        .build()
+        .context("creating tray icon")?;
+    log!("ready. {tooltip}");
+
+    let saving = Arc::new(AtomicBool::new(false));
+    let last_clip: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+    let main_thread = unsafe { GetCurrentThreadId() };
+    let started = Instant::now();
+    // `kills` = 0 for a clip you asked for, otherwise an auto clip of that many kills.
+    // `skip_end`: leave off the newest seconds (a round clip ends at its last kill).
+    let save = |seconds: u32, skip_end: u32, kills: u32| {
+        let auto = kills > 0;
+        if saving.swap(true, Ordering::SeqCst) {
+            if auto {
+                // Don't lose an auto clip to a save in progress: retry when it's done.
+                let saving = saving.clone();
+                std::thread::spawn(move || {
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while saving.load(Ordering::SeqCst) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    let w = autoclip::pack(seconds, skip_end);
+                    unsafe { PostThreadMessageW(main_thread, autoclip::WM_AUTO_SAVE, w, kills as isize) };
+                });
+            }
+            return; // one save at a time
+        }
+        // Look at what's focused *now*, not after the save finishes.
+        let app = if auto {
+            Some(autoclip.game.lock().unwrap().clone()).filter(|g| !g.is_empty())
+        } else {
+            autoclip.dump("manual"); // real footage for tuning the kill detector
+            None
+        };
+        let fg = winutil::foreground_app_exe();
+        let app = app.or_else(|| fg.as_ref().map(|(n, _)| n.clone())).unwrap_or_else(|| "Desktop".into());
+        // The game's exe, for its icon in the library (only if it's the one we're naming).
+        let exe = fg.filter(|(n, _)| *n == app).map(|(_, p)| p);
+        let dir = if cfg.folder_per_game { cfg.output_dir.join(&app) } else { cfg.output_dir.clone() };
+        let suffix = match kills {
+            0 => String::new(),
+            1 => " kill".into(),
+            n => format!(" {n} kills"),
+        };
+        let out = dir.join(format!("{app} {}{suffix}.mp4", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
+        // Sound on the press itself (not when the file is done): it marks the moment.
+        if cfg.sound {
+            sounds::play(if auto { sounds::Sound::Kill } else { sounds::Sound::Saved }, cfg.sound_volume);
+        }
+        // Auto clips stay quiet until they're saved: no "Saving" pop-up mid-fight.
+        if cfg.notification && !auto {
+            overlay.show(Tone::Busy, &app, &format!("Saving the last {seconds}s"), None);
+        }
+        let (buffer, ffmpeg, cfg, saving, last_clip, encoder, detector) =
+            (buffer.clone(), ffmpeg.clone(), cfg.clone(), saving.clone(), last_clip.clone(), encoder.clone(), autoclip.clone());
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            match buffer.save_clip(&ffmpeg, seconds, skip_end, &out) {
+                Ok((thumb, end)) => {
+                    log!("saved {} in {:.1}s", out.display(), t.elapsed().as_secs_f32());
+                    // Kill markers for the clips window's timeline (any save, auto or not).
+                    if let (Some(end), Some((duration, _, _))) = (end, clips::mp4_info(&out)) {
+                        let kills = markers::offsets(&detector.recent_kills(), end, duration);
+                        if !kills.is_empty() {
+                            log!("kill markers at {kills:.1?}");
+                            markers::set(&out, &kills);
+                        }
+                    }
+                    if let Some(exe) = &exe {
+                        icons::ensure(&app, exe);
+                    }
+                    clips::enforce_limit(&cfg.output_dir, cfg.storage_limit_gb, &out);
+                    if cfg.notification {
+                        let mb = std::fs::metadata(&out).map(|m| m.len() as f64 / 1048576.0).unwrap_or(0.0);
+                        let detail = match kills {
+                            0 => format!("Saved · {seconds}s · {mb:.1} MB"),
+                            1 => format!("Saved · Kill · {mb:.1} MB"),
+                            n => format!("Saved · {n} kills · {mb:.1} MB"),
+                        };
+                        overlay.show(Tone::Success, &app, &detail, thumb);
+                    }
+                    *last_clip.lock().unwrap() = Some(out.clone());
+                    // Smaller clips: shrink on the graphics card now that it's saved.
+                    if cfg.clip_height > 0 {
+                        let t = Instant::now();
+                        match clips::shrink(&ffmpeg, &cfg, &encoder, &out, cfg.clip_height) {
+                            Ok(true) => log!("shrunk to {}p in {:.1}s", cfg.clip_height, t.elapsed().as_secs_f32()),
+                            Ok(false) => {}
+                            Err(e) => log!("couldn't shrink {}: {e:#}", out.display()),
+                        }
+                    }
+                }
+                Err(e) => {
+                    log!("save failed: {e:#}");
+                    overlay.show(Tone::Error, "Couldn't save clip", &format!("{e:#}"), None);
+                    if cfg.sound {
+                        sounds::play(sounds::Sound::Error, cfg.sound_volume);
+                    }
+                }
+            }
+            saving.store(false, Ordering::SeqCst);
+        });
+    };
+
+    // Blocking message loop: zero CPU while idle. A 2s timer checks config.toml.
+    let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 2000, None) };
+    let exit = unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        loop {
+            if GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) <= 0 {
+                break Exit::Quit;
+            }
+            if msg.message == WM_REMOTE_QUIT && msg.hwnd.is_null() {
+                break Exit::Quit; // the installer is updating or removing Rec
+            }
+            if msg.message == WM_REMOTE_SAVE && msg.hwnd.is_null() {
+                save(cfg.clip_seconds, 0, 0);
+                continue;
+            }
+            if msg.message == autoclip::WM_AUTO_SAVE && msg.hwnd.is_null() {
+                let (seconds, skip_end) = autoclip::unpack(msg.wParam);
+                save(seconds, skip_end, msg.lParam as u32);
+                continue;
+            }
+            if msg.message == traymenu::WM_TRAY_CMD && msg.hwnd.is_null() {
+                use traymenu::Cmd;
+                match Cmd::from(msg.wParam) {
+                    Some(Cmd::Save) => save(cfg.clip_seconds, 0, 0),
+                    Some(Cmd::SaveLong) => save(cfg.long_clip_seconds, 0, 0),
+                    Some(Cmd::LastClip) => {
+                        if let Some(p) = last_clip.lock().unwrap().as_ref() {
+                            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+                        }
+                    }
+                    Some(Cmd::Open) => open_library(),
+                    Some(Cmd::Folder) => {
+                        let _ = std::fs::create_dir_all(&cfg.output_dir);
+                        let _ = std::process::Command::new("explorer").arg(&cfg.output_dir).spawn();
+                    }
+                    Some(Cmd::AutoClip) => {
+                        // Saved to config.toml; the reload that follows applies it.
+                        let (mut c, err) = Config::load();
+                        if err.is_none() {
+                            c.auto_clip = !cfg.auto_clip;
+                            if let Err(e) = c.save() {
+                                log!("can't save settings: {e}");
+                            }
+                        }
+                    }
+                    Some(Cmd::Autostart) => {
+                        winutil::set_autostart(!winutil::autostart_enabled());
+                    }
+                    Some(Cmd::Settings) => {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).args(["--library", "--settings"]).spawn();
+                        }
+                    }
+                    Some(Cmd::Quit) => break Exit::Quit,
+                    None => {}
+                }
+                continue;
+            }
+            if msg.message == WM_TIMER && msg.hwnd.is_null() {
+                if Config::modified() != cfg_mtime {
+                    break Exit::Reload;
+                }
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+
+            while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
+                if hotkey.is_some_and(|hk| ev.id == hk.id()) && ev.state == HotKeyState::Pressed {
+                    save(cfg.clip_seconds, 0, 0);
+                }
+                if long_hotkey.is_some_and(|hk| ev.id == hk.id()) && ev.state == HotKeyState::Pressed {
+                    save(cfg.long_clip_seconds, 0, 0);
+                }
+            }
+            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+                match ev {
+                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => open_library(),
+                    TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, .. } => {
+                        let state = traymenu::State {
+                            recording: recording_state(&buffer, started),
+                            clip_seconds: cfg.clip_seconds,
+                            hotkey: cfg.hotkey.clone(),
+                            long: long_hotkey.map(|_| (cfg.long_hotkey.clone(), cfg.long_clip_seconds)),
+                            watching: autoclip.active.load(Ordering::Relaxed),
+                            has_last: last_clip.lock().unwrap().is_some(),
+                            auto_clip: cfg.auto_clip,
+                            autostart: winutil::autostart_enabled(),
+                        };
+                        menu.show((position.x as i32, position.y as i32), state);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+    unsafe { KillTimer(std::ptr::null_mut(), timer) };
+
+    // Tear down: let an in-flight save finish, then stop capture.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while saving.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = supervisor.join();
+    Ok(exit)
+}
+
+/// A named event other processes can signal; we turn it into a message on the
+/// main thread so it's handled exactly like the hotkey.
+fn listen_for_remote_save() {
+    listen_for(SAVE_EVENT, WM_REMOTE_SAVE);
+}
+
+/// Turns a named event (`name` ends in a NUL) into `msg` on the main thread.
+fn listen_for(name: &str, msg: u32) {
+    let main_thread = unsafe { GetCurrentThreadId() };
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) } as isize;
+    if ev == 0 {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        unsafe {
+            WaitForSingleObject(ev as _, INFINITE);
+            PostThreadMessageW(main_thread, msg, 0, 0);
+        }
+    });
+}
+
+fn already_running() -> bool {
+    let name: Vec<u16> = "Local\\clipr-single-instance\0".encode_utf16().collect();
+    unsafe {
+        // Leaked on purpose: the mutex must live as long as the process.
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        GetLastError() == ERROR_ALREADY_EXISTS
+    }
+}
+
+/// The Clipr mark, drawn at the tray's exact size (16 px at 100%, 20 at 125%...)
+/// in the colours that suit the taskbar.
+fn make_icon() -> Icon {
+    let n = (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON) }).clamp(16, 64) as u32;
+    Icon::from_rgba(logo::rgba(n, winutil::taskbar_light()), n, n).expect("valid icon")
+}
+
+/// Is the recording running? It is when a buffer chunk was written in the last few
+/// seconds.
+fn recording_state(buffer: &buffer::Buffer, started: Instant) -> traymenu::Recording {
+    let fresh = buffer
+        .segments()
+        .last()
+        .and_then(|(_, p)| std::fs::metadata(p).ok()?.modified().ok())
+        .is_some_and(|m| m.elapsed().map_or(true, |e| e < Duration::from_secs(6)));
+    if fresh {
+        traymenu::Recording::On
+    } else if started.elapsed() < Duration::from_secs(10) {
+        traymenu::Recording::Starting
+    } else {
+        traymenu::Recording::Off
+    }
+}
+
+fn open_library() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--library").spawn();
+    }
+}

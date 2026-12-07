@@ -1,0 +1,11 @@
+Rec sound effects. All sources are CC0 (public domain); credit given anyway.
+Trimmed, high-passed, faded and level-matched for Rec (48 kHz mono 16-bit).
+
+saved.wav   Soft UI confirm
+            "GASP_UI_Confirm.wav", freesound.org/s/542044/ (CC0)
+kill.wav    Single shutter click
+            "Yunon YN500 Camera Shutter", freesound.org/s/579884/ (CC0)
+copied.wav  confirmation_001 from Kenney "Interface Sounds", kenney.nl (CC0)
+error.wav   glass_001 from Kenney "Interface Sounds", kenney.nl (CC0), pitched down
+
+Replace any of them by putting your own <name>.wav in %APPDATA%\Rec\sounds\.

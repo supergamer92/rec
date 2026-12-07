@@ -1,0 +1,1992 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rec</title>
+<style>
+/* Design notes (after Apple's HIG): the clips are the content and everything else
+   defers to them. Chrome is translucent "material" over the content, hierarchy
+   comes from type weight and label colour rather than boxes, separators are
+   hairlines, depth is soft shadows and very subtle gradients. One accent colour,
+   used sparingly. Corners stay sharp by choice. */
+:root {
+  --bg: #060607;
+  --bg-elev: #0e0e10;
+  --label: rgba(255, 255, 255, .92);
+  --label-2: rgba(235, 235, 245, .6);
+  --label-3: rgba(235, 235, 245, .32);
+  --hairline: rgba(255, 255, 255, .06);
+  --hairline-2: rgba(255, 255, 255, .1);
+  --fill: rgba(120, 120, 128, .12);
+  --fill-2: rgba(120, 120, 128, .2);
+  --accent: #ec4a40;
+  --accent-soft: rgba(236, 74, 64, .18);
+  --good: #5fbf8f;
+  --bad: #e0706b;
+  --rec: #ff453a;
+  --material: rgba(14, 14, 17, .78);
+  --material-thick: rgba(16, 16, 19, .9);
+  --blur: blur(30px) saturate(180%);
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --ease: cubic-bezier(.32, .72, 0, 1);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  color: var(--label); font: 13px/1.45 var(--text); -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none;
+  /* A dim red light from the top left, a fainter one pooling bottom right. */
+  background:
+    radial-gradient(1000px 680px at 0% -12%, rgba(140, 20, 26, .1), transparent 70%),
+    radial-gradient(1200px 760px at 105% 118%, rgba(100, 12, 18, .06), transparent 70%),
+    radial-gradient(1100px 520px at 55% -260px, rgba(255, 255, 255, .04), transparent 70%),
+    linear-gradient(180deg, #0c0a0b 0%, var(--bg) 380px);
+  background-color: var(--bg);
+}
+/* Fine film grain over everything: takes the digital flatness off the blacks. */
+body::after {
+  content: ""; position: fixed; inset: 0; z-index: 200; pointer-events: none; opacity: .045;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+img, svg, video { -webkit-user-drag: none; }
+
+/* ---------------------------------------------------------------- window chrome
+   The window has no Windows frame: the toolbar is the title bar (drag it, double-click
+   to maximize), these are the caption buttons, and thin edges handle resizing. */
+.winctl { position: fixed; top: 0; right: 0; z-index: 210; display: flex; height: 52px; }
+.winctl button { width: 46px; height: 100%; display: grid; place-items: center; color: var(--label-2); transition: background .12s, color .12s; }
+.winctl button:hover { background: rgba(255,255,255,.07); color: var(--label); }
+.winctl button:active { background: rgba(255,255,255,.04); }
+.winctl button.close:hover { background: #c42b1c; color: #fff; }
+.winctl button.close:active { background: #b22a1d; }
+.winctl svg { width: 10px; height: 10px; stroke-width: 1; shape-rendering: crispEdges; }
+.winctl .i-restore, body.max .winctl .i-max { display: none; }
+body.max .winctl .i-restore { display: block; }
+.rz { position: fixed; z-index: 220; }
+.rz.n { top: 0; left: 8px; right: 140px; height: 4px; cursor: ns-resize; }
+.rz.s { bottom: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.rz.e { right: 0; top: 8px; bottom: 8px; width: 4px; cursor: ew-resize; }
+.rz.w { left: 0; top: 8px; bottom: 8px; width: 4px; cursor: ew-resize; }
+.rz.nw, .rz.ne, .rz.sw, .rz.se { width: 8px; height: 8px; }
+.rz.nw { top: 0; left: 0; cursor: nwse-resize; }
+.rz.ne { top: 0; right: 0; cursor: nesw-resize; }
+.rz.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.rz.se { bottom: 0; right: 0; cursor: nwse-resize; }
+body.max .rz { display: none; }
+/* 1px lit window edge while not maximized. */
+body:not(.max)::before { content: ""; position: fixed; inset: 0; z-index: 205; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(255,255,255,.075); }
+:root:has(:fullscreen) .winctl, :root:has(:fullscreen) .rz { display: none; }
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: default; }
+svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: square; flex: none; }
+::-webkit-scrollbar { width: 11px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.22); }
+::-webkit-scrollbar-track { background: transparent; margin-top: 52px; }
+.num { font-variant-numeric: tabular-nums; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+kbd {
+  display: inline-block; min-width: 20px; padding: 0 5px; font: 600 11px var(--text); line-height: 18px; text-align: center; color: var(--label);
+  background: linear-gradient(180deg, rgba(255,255,255,.1), rgba(255,255,255,.05)); box-shadow: inset 0 0 0 1px var(--hairline-2), 0 1px 0 rgba(0,0,0,.4);
+}
+
+/* ---------------------------------------------------------------- controls */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; white-space: nowrap; font-weight: 500;
+  background: linear-gradient(180deg, #1c1c20, #141417); color: var(--label);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.07), inset 0 1px 0 rgba(255,255,255,.06), 0 1px 2px rgba(0,0,0,.5);
+  transition: filter .15s, opacity .15s, transform .18s var(--ease);
+}
+.btn:hover { filter: brightness(1.22); }
+.btn:active { filter: brightness(.92); transform: scale(.97); transition-duration: .06s; }
+.btn:disabled { opacity: .35; pointer-events: none; }
+.btn.primary { background: linear-gradient(180deg, #f4f4f6, #cfd0d6); color: #0c0c0e; font-weight: 600; box-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(0,0,0,.12), 0 1px 2px rgba(0,0,0,.6), 0 6px 18px -6px rgba(255,255,255,.18); }
+.btn.plain { background: none; box-shadow: none; color: var(--label-2); }
+.btn.plain:hover { color: var(--label); filter: none; background: var(--fill); }
+.btn.danger { color: #ff8a84; }
+.icon-btn { width: 30px; padding: 0; justify-content: center; }
+.select {
+  height: 30px; padding: 0 28px 0 11px; outline: 0; appearance: none; font-weight: 500; color: var(--label);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 6.5l3-3 3 3M5 9.5l3 3 3-3' stroke='%23a5a6b0' stroke-width='1.4' fill='none'/%3E%3C/svg%3E") no-repeat right 8px center / 13px,
+              linear-gradient(180deg, #19191d, #141417);
+  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 rgba(255,255,255,.035);
+  border: 0;
+}
+.select:hover { filter: brightness(1.15); }
+.select option { background: #141417; color: var(--label); }
+
+/* ---------------------------------------------------------------- sidebar
+   Full height, translucent over the background light. The top 52px are title bar. */
+:root { --side: 224px; }
+@media (max-width: 760px) { :root { --side: 188px; } }
+.side {
+  position: fixed; top: 0; left: 0; bottom: 0; z-index: 21; width: var(--side); display: flex; flex-direction: column;
+  background: linear-gradient(180deg, rgba(18, 16, 17, .5), rgba(10, 9, 10, .55) 60%, rgba(8, 8, 9, .6));
+  backdrop-filter: var(--blur);
+  box-shadow: inset -1px 0 0 rgba(255,255,255,.055), 10px 0 34px -16px rgba(0,0,0,.8);
+}
+.side-top { height: 52px; flex: none; }
+/* The mark sits centred in the title bar. 32px = exactly 2x its 16-unit grid, so it stays pixel-sharp. */
+.logo { position: fixed; top: 10px; left: 50%; z-index: 22; transform: translateX(-50%); pointer-events: none; }
+.logo svg { display: block; width: 32px; height: 32px; stroke: none; shape-rendering: crispEdges; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); }
+/* On opening: the brackets close in from the corners, then the red square lands.
+   Started from script after the first frame (an animation set up during page load
+   can sit unstarted); hidden until then so it doesn't blink in first. */
+.logo.pre { opacity: 0; }
+.logo.intro .lg-in { animation: ob-fly-in .7s var(--ease) .15s both; }
+.logo.intro .lg-out { animation: ob-fly-out .7s var(--ease) .15s both; }
+.logo.intro .lg-dot { animation: ob-pop .5s cubic-bezier(.34, 1.56, .64, 1) .55s both; transform-box: fill-box; transform-origin: center; }
+.side .search { margin: 0 12px 14px; width: auto; flex: none; }
+.nav { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
+.nav::-webkit-scrollbar { width: 0; }
+.nav h4 { font-size: 11px; font-weight: 600; color: var(--label-3); padding: 16px 12px 6px; }
+.nav-item {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; width: 100%; height: 30px; padding: 0 10px 0 12px;
+  color: var(--label-2); font-weight: 500; text-align: left; transition: color .2s, background .2s;
+}
+.nav-item:hover { color: var(--label); background: rgba(255,255,255,.035); }
+.nav-item.on { color: var(--label); background: none; }
+.nav-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-item .n { font-size: 12px; color: var(--label-3); }
+.nav-item.on .n { color: var(--label-2); }
+.nav-item svg { color: var(--label-3); transition: color .2s; }
+.nav-item.on svg { color: var(--label); }
+/* Game monogram: a tiny lit tile. */
+.mono {
+  width: 16px; height: 16px; flex: none; display: grid; place-items: center; font: 700 9.5px var(--display); color: var(--label-2);
+  background: linear-gradient(180deg, #2b2a2e, #18171a); box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 0 1px rgba(255,255,255,.05), 0 1px 2px rgba(0,0,0,.6);
+}
+.gicon { width: 16px; height: 16px; flex: none; opacity: .82; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); transition: opacity .2s; }
+.nav-item:hover .gicon, .nav-item.on .gicon { opacity: 1; }
+.nav-item.on .mono { color: var(--label); background: linear-gradient(180deg, #3a2629, #221618); }
+/* The selection plate slides between items; a thin red edge marks it. */
+.nav-thumb {
+  position: absolute; z-index: 0; left: 8px; right: 8px; top: 0; height: 30px; pointer-events: none; opacity: 0;
+  background: linear-gradient(90deg, rgba(255,255,255,.085), rgba(255,255,255,.04));
+  box-shadow: inset 2px 0 0 var(--rec), inset 0 1px 0 rgba(255,255,255,.06), 0 2px 8px -2px rgba(0,0,0,.6);
+  transition: opacity .2s; /* movement is animated in JS (moveThumb) */
+}
+.side-foot { flex: none; padding: 10px 8px 10px; box-shadow: inset 0 1px 0 var(--hairline); }
+.side-foot .status { height: 30px; padding: 0 10px 0 13px; }
+.side-foot .status kbd { margin-left: auto; }
+.side-foot .status button { margin-left: auto; }
+body.in-settings .nav .nav-item.on { color: var(--label-2); }
+body.in-settings .nav .nav-item.on svg, body.in-settings .nav .nav-item.on .n { color: var(--label-3); }
+
+/* ---------------------------------------------------------------- toolbar
+   Clear until the content scrolls under it, then it turns to material and shows the title. */
+.toolbar {
+  position: fixed; top: 0; left: var(--side); right: 0; z-index: 20; height: 52px; display: flex; align-items: center; padding: 0 152px 0 28px;
+  transition: box-shadow .3s, background .3s;
+}
+.toolbar.scrolled {
+  background: linear-gradient(180deg, rgba(14, 12, 13, .82), rgba(9, 9, 11, .76)); backdrop-filter: var(--blur);
+  box-shadow: 0 1px 0 var(--hairline-2), 0 12px 32px -8px rgba(0,0,0,.7);
+}
+.tb-title { font: 600 14px var(--display); letter-spacing: -.01em; opacity: 0; transform: translateY(4px); transition: opacity .25s, transform .35s var(--ease); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toolbar.titled .tb-title { opacity: 1; transform: none; }
+.spacer { flex: 1; }
+.search {
+  display: flex; align-items: center; gap: 6px; width: 190px; height: 28px; padding: 0 9px; cursor: text; color: var(--label-3);
+  background: linear-gradient(180deg, rgba(0,0,0,.2), rgba(255,255,255,.03)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05), inset 0 1px 2px rgba(0,0,0,.35);
+  transition: box-shadow .15s, background .15s;
+}
+.search:focus-within { background: rgba(120,120,128,.22); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+.search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--label); }
+.search input::placeholder { color: var(--label-3); }
+.status { display: flex; align-items: center; gap: 7px; color: var(--label-2); font-weight: 500; }
+.status .dot { width: 7px; height: 7px; background: var(--rec); box-shadow: 0 0 0 0 rgba(255,69,58,.5); animation: rec 2.4s ease-out infinite; }
+@keyframes rec { 0% { box-shadow: 0 0 0 0 rgba(255,69,58,.45); } 70%, 100% { box-shadow: 0 0 0 6px rgba(255,69,58,0); } }
+.status.off .dot { animation: none; }
+.status.off .dot { background: var(--label-3); }
+.status button { color: var(--accent); font-weight: 600; }
+
+/* ---------------------------------------------------------------- library */
+.scroller { position: absolute; inset: 0 0 0 var(--side); overflow-y: auto; padding-top: 52px; }
+.content { padding: 10px 28px 48px; max-width: 1680px; margin: 0 auto; }
+.head { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 18px; }
+.head h1 {
+  font: 700 28px/1.15 var(--display); letter-spacing: -.025em;
+  background: linear-gradient(180deg, #ffffff 30%, #a9a9b2); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.head .sub { color: var(--label-2); margin-top: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 18px 16px; }
+/* Each clip is a lit plate: a faint top-down gradient, a 1px lit top edge and a soft
+   contact shadow. It lifts toward you on hover. */
+.card {
+  position: relative; min-width: 0;
+  background: linear-gradient(180deg, rgba(255,255,255,.045), rgba(255,255,255,.018) 60%, rgba(255,255,255,.012));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px rgba(255,255,255,.04), 0 1px 2px rgba(0,0,0,.6), 0 14px 30px -18px rgba(0,0,0,.9);
+  transition: transform .55s var(--ease), box-shadow .55s var(--ease), background .4s;
+}
+.card:hover {
+  transform: translateY(-4px);
+  background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.03) 60%, rgba(255,255,255,.02));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.07), 0 6px 12px -4px rgba(0,0,0,.6), 0 30px 50px -20px rgba(0,0,0,1);
+}
+.card:active { transform: translateY(-2px) scale(.985); transition-duration: .1s; }
+.card:has(.open:focus-visible) { box-shadow: 0 0 0 2px var(--accent), 0 30px 50px -20px rgba(0,0,0,1); transform: translateY(-4px); }
+.grid.intro .card { animation: appear .6s var(--ease) both; animation-delay: calc(var(--i, 0) * 28ms); }
+@keyframes appear { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+.thumb {
+  position: relative; z-index: 2; aspect-ratio: 16 / 9; overflow: hidden; cursor: pointer;
+  background: linear-gradient(110deg, #111113 30%, #18181b 50%, #111113 70%) 0 0 / 300% 100%; animation: shimmer 1.6s linear infinite;
+  box-shadow: 0 1px 0 rgba(0,0,0,.6);
+}
+@keyframes shimmer { to { background-position: -300% 0; } }
+.thumb:has(img.ready) { animation: none; }
+/* Light: a soft top sheen + bottom shade (keeps the duration legible), a 1px lit edge,
+   and a specular highlight that follows the cursor. */
+.thumb::after {
+  content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,255,255,.07), transparent 26%, transparent 58%, rgba(0,0,0,.5));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 0 1px rgba(255,255,255,.03);
+}
+.thumb .spec {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none; opacity: 0; transition: opacity .35s;
+  background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), rgba(255,255,255,.13), transparent 62%);
+}
+.card:hover .spec { opacity: 1; }
+.thumb img, .thumb video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 1.1s var(--ease); }
+.card:hover .thumb img, .card:hover .thumb video { transform: scale(1.045); }
+.thumb img { opacity: 0; transition: opacity .4s, transform 1.1s var(--ease); }
+.thumb .pv { position: absolute; left: 0; bottom: 0; z-index: 2; height: 2px; width: 100%; background: rgba(255,255,255,.85); transform: scaleX(0); transform-origin: left; }
+.thumb img.ready { opacity: 1; }
+.thumb video { opacity: 0; transition: opacity .2s, transform 1.1s var(--ease); }
+.thumb video.on { opacity: 1; }
+/* Where the kills are, along the bottom of the thumbnail: small ticks that light up
+   as the hover preview passes them. */
+.thumb .kt { position: absolute; z-index: 2; bottom: 0; width: 2px; height: 7px; margin-left: -1px; background: rgba(255,255,255,.55); box-shadow: 0 0 0 1px rgba(0,0,0,.35); transition: background .2s, height .25s var(--ease); }
+.card:hover .thumb .kt { height: 10px; background: rgba(255,255,255,.85); }
+.thumb .kt.past { background: var(--accent); }
+.pill {
+  position: absolute; z-index: 2; right: 7px; bottom: 7px; padding: 2px 6px; font-size: 11.5px; line-height: 1.3; font-weight: 600; color: #fff;
+  background: linear-gradient(180deg, rgba(30,30,34,.85), rgba(12,12,14,.85)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+}
+.quick {
+  position: absolute; z-index: 3; right: 7px; top: 7px; display: flex; gap: 1px; opacity: 0; transform: translateY(-4px);
+  box-shadow: 0 6px 18px rgba(0,0,0,.5); transition: opacity .2s, transform .35s var(--ease);
+}
+.card:hover .quick, .card:focus-within .quick { opacity: 1; transform: none; }
+.quick button { width: 28px; height: 28px; display: grid; place-items: center; color: #fff; background: linear-gradient(180deg, rgba(34,34,38,.92), rgba(16,16,19,.92)); box-shadow: inset 0 1px 0 rgba(255,255,255,.07); transition: background .15s, transform .15s var(--ease); }
+.quick button:hover { background: linear-gradient(180deg, rgba(64,64,70,.95), rgba(40,40,46,.95)); }
+.quick button:active { transform: scale(.92); }
+.quick button:focus-visible { outline-offset: -2px; }
+.quick button.del:hover { background: rgba(200,60,55,.7); }
+.card .t { display: block; width: 100%; padding: 10px 12px 0; font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(255,255,255,.84); transition: color .2s, transform .55s var(--ease); }
+.card:hover .t { color: #fff; }
+.card .open::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.card .open:focus-visible { outline: none; }
+.card .m { margin-top: 1px; padding: 0 12px 11px; color: rgba(235,235,245,.5); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { display: grid; justify-items: center; gap: 6px; padding: 16vh 20px; text-align: center; color: var(--label-2); }
+.empty .glyph { width: 52px; height: 52px; display: grid; place-items: center; margin-bottom: 10px; color: var(--label-3); box-shadow: inset 0 0 0 1px var(--hairline-2); background: linear-gradient(180deg, rgba(255,255,255,.05), transparent); }
+.empty .glyph svg { width: 22px; height: 22px; }
+.empty b { color: var(--label); font: 600 17px var(--display); letter-spacing: -.01em; }
+.empty kbd { margin: 0 3px; }
+.empty .btn { margin-top: 12px; }
+/* Nothing saved yet: sit in the optical middle of the pane (a touch above centre). */
+.empty.full { min-height: calc(100vh - 110px); align-content: center; padding: 0 20px 7vh; }
+.empty.full.sub { min-height: calc(100vh - 200px); }
+
+/* ---------------------------------------------------------------- player
+   The video sits on the same dark, faintly red-lit ground as the library; the
+   controls are a docked deck underneath it, so nothing covers the picture. */
+.theater {
+  position: fixed; inset: 0; z-index: 40; display: none; flex-direction: column;
+  background: radial-gradient(1000px 680px at 0% -12%, rgba(140, 20, 26, .09), transparent 70%), #060607;
+}
+.theater.on { display: flex; animation: fade .25s var(--ease); }
+@keyframes fade { from { opacity: 0; } }
+.th-top { display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 152px 0 12px; flex: none; position: relative; z-index: 2; }
+.th-title { min-width: 0; flex: 1; margin-left: 4px; }
+.th-title h2 { font: 600 14px var(--display); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.th-title .m { color: var(--label-2); font-size: 12px; }
+/* Actions: quiet text buttons; Copy for Discord is the one lit plate, with a red icon. */
+.th-top .btn { height: 30px; background: none; box-shadow: none; color: var(--label-2); }
+.th-top .btn:hover { background: rgba(255,255,255,.06); color: var(--label); filter: none; }
+.th-top .btn.primary {
+  color: var(--label); font-weight: 500;
+  background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.03));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 0 1px rgba(255,255,255,.07), 0 4px 14px -6px rgba(0,0,0,.8);
+}
+.th-top .btn.primary:hover { background: linear-gradient(180deg, rgba(255,255,255,.11), rgba(255,255,255,.05)); }
+.th-top .btn.primary svg { color: var(--accent); }
+.stage {
+  --deck: 92px;
+  position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; padding-bottom: var(--deck);
+}
+/* Ambient light: the picture's colours, blurred way out, glowing faintly into the
+   dark around the player. A 32x18 sample a few times a second; costs nothing. */
+.stage > video, .stage > #ambient { grid-area: 1 / 1; }
+#ambient { filter: blur(56px) saturate(1.3); opacity: 0; transform: scale(1.12); pointer-events: none; transition: opacity .8s var(--ease); }
+.theater.on #ambient.lit { opacity: .32; }
+/* A kill going by: a faint red glow around the picture. */
+.stage video.kill { animation: kill-glow .9s var(--ease); }
+@keyframes kill-glow {
+  12% { box-shadow: 0 0 0 1px rgba(255,69,58,.55), 0 0 70px -6px rgba(255,69,58,.38), 0 30px 90px -24px rgba(0,0,0,.95); }
+}
+.stage video { display: block; background: #000; object-fit: contain; box-shadow: 0 0 0 1px rgba(255,255,255,.07), 0 30px 90px -24px rgba(0,0,0,.95), 0 12px 34px rgba(0,0,0,.6); }
+.stage.idle { cursor: none; }
+.big-play {
+  position: absolute; top: calc(50% - var(--deck) / 2); left: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; display: grid; place-items: center;
+  pointer-events: none; opacity: 0; transform: scale(.9);
+  background: linear-gradient(180deg, rgba(44,44,48,.62), rgba(16,16,18,.68)); backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,255,255,.08), 0 12px 32px rgba(0,0,0,.5);
+  transition: opacity .25s, transform .4s var(--ease);
+}
+.stage.paused .big-play { opacity: 1; transform: none; }
+.big-play svg { width: 18px; height: 18px; fill: #fff; stroke: none; margin-left: 2px; }
+/* The deck: timeline on top, transport left, trim right. */
+.hud { position: absolute; left: 0; right: 0; bottom: 0; height: var(--deck); padding: 10px 24px 12px; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
+.ctl-row { display: flex; align-items: center; gap: 6px; }
+.ctl-row .btn { height: 28px; }
+.ctl-row .btn.plain { color: var(--label-2); }
+.ctl-row .btn.plain:hover { color: var(--label); }
+.ctl-row .icon-btn { width: 28px; }
+#play { color: var(--label); }
+.time { color: var(--label-3); min-width: 84px; font-size: 12px; margin-left: 4px; }
+.time b { color: var(--label); font-weight: 600; }
+/* Timeline: a hairline. Trim handles are thin brackets (the in/out marks of the logo),
+   the playhead is a red line with the logo's red square on top. */
+.timeline { position: relative; height: 26px; cursor: pointer; touch-action: none; }
+.tl-track { position: absolute; left: 0; right: 0; top: 12px; height: 2px; background: rgba(255,255,255,.12); transition: transform .2s var(--ease); }
+.tl-range { position: absolute; top: 6px; height: 14px; background: rgba(255,255,255,.045); }
+.tl-played { position: absolute; top: 12px; height: 2px; background: rgba(255,255,255,.9); transition: transform .2s var(--ease); }
+.timeline:hover .tl-track, .timeline:hover .tl-played { transform: scaleY(2); }
+.tl-handle { position: absolute; top: 0; width: 22px; height: 26px; margin-left: -11px; cursor: ew-resize; z-index: 4; }
+.tl-handle::before {
+  content: ""; position: absolute; top: 5px; width: 4px; height: 16px; border: 2px solid rgba(255,255,255,.85);
+  transition: border-color .15s;
+}
+#tl-a::before { left: 11px; border-right: 0; }   /* [ opens to the right */
+#tl-b::before { right: 11px; border-left: 0; }   /* ] opens to the left */
+.tl-handle:hover::before, .tl-handle.drag::before, .tl-handle:focus-visible::before { border-color: var(--accent); }
+.tl-handle:focus-visible { outline: none; }
+.tl-tip {
+  position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); padding: 2px 7px; font-size: 11px; font-weight: 600; white-space: nowrap;
+  background: var(--material-thick); backdrop-filter: var(--blur); box-shadow: inset 0 0 0 1px var(--hairline-2); color: var(--label);
+  opacity: 0; pointer-events: none; transition: opacity .12s;
+}
+.tl-handle.drag .tl-tip, .tl-handle:focus-visible .tl-tip { opacity: 1; }
+/* Kill markers: a small X on the track (Siege's own kill mark), at each kill. */
+.tl-kill { position: absolute; top: 6px; width: 14px; height: 14px; margin-left: -7px; z-index: 2; cursor: pointer; }
+.tl-kill::before, .tl-kill::after {
+  content: ""; position: absolute; left: 6px; top: 1px; width: 2px; height: 12px; background: rgba(255,255,255,.88);
+  box-shadow: 0 0 0 1px rgba(0,0,0,.4); transition: background .15s;
+}
+.tl-kill::before { transform: rotate(45deg); }
+.tl-kill::after { transform: rotate(-45deg); }
+.tl-kill:hover::before, .tl-kill:hover::after, .tl-kill:focus-visible::before, .tl-kill:focus-visible::after { background: var(--accent); }
+.tl-kill:focus-visible { outline: none; }
+.tl-kill .tl-tip { bottom: 22px; }
+.tl-kill.hit .tl-tip { opacity: 1; }
+.tl-kill.hit::before { animation: kill-pop-a .6s cubic-bezier(.34, 1.56, .64, 1); background: var(--accent); }
+.tl-kill.hit::after { animation: kill-pop-b .6s cubic-bezier(.34, 1.56, .64, 1); background: var(--accent); }
+@keyframes kill-pop-a { 35% { transform: rotate(45deg) scale(1.7); } }
+@keyframes kill-pop-b { 35% { transform: rotate(-45deg) scale(1.7); } }
+.tl-kill:hover .tl-tip, .tl-kill:focus-visible .tl-tip { opacity: 1; }
+.tl-head { position: absolute; top: 4px; width: 2px; margin-left: -1px; height: 18px; background: var(--rec); z-index: 3; pointer-events: none; }
+.tl-head::before { content: ""; position: absolute; top: -2px; left: -2px; width: 6px; height: 6px; background: var(--rec); box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+.tl-hover { position: absolute; top: -20px; transform: translateX(-50%); font-size: 11px; font-weight: 600; padding: 1px 6px; opacity: 0; pointer-events: none; background: var(--material-thick); box-shadow: inset 0 0 0 1px var(--hairline); }
+.timeline:hover .tl-hover { opacity: 1; }
+.trim-info { color: var(--label-3); font-size: 12px; margin-right: 4px; }
+.trim-info b { color: var(--label); font-weight: 600; }
+#trim-save:not(:disabled) svg { color: var(--accent); }
+.vol { display: flex; align-items: center; color: var(--label-2); }
+input[type=range] { -webkit-appearance: none; appearance: none; height: 18px; background: transparent; }
+input[type=range]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, var(--accent) var(--p, 50%), rgba(255,255,255,.16) var(--p, 50%)); }
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 10px; height: 10px; margin-top: -4px; border: 0;
+  background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.6); transition: transform .15s var(--ease);
+}
+input[type=range]:hover::-webkit-slider-thumb, input[type=range]:active::-webkit-slider-thumb { transform: scale(1.2); }
+.vol input { width: 76px; }
+.vol input::-webkit-slider-runnable-track { background: linear-gradient(90deg, rgba(255,255,255,.85) var(--p, 50%), rgba(255,255,255,.16) var(--p, 50%)); }
+
+/* ---------------------------------------------------------------- settings
+   A page in the main area like any other view, picked from the sidebar. */
+.sheet-scrim { display: none; }
+.sheet { position: absolute; top: 0; left: var(--side); right: 0; bottom: 0; z-index: 15; display: none; flex-direction: column; }
+.sheet.on { display: flex; animation: page .32s var(--ease); }
+@keyframes page { from { opacity: 0; transform: translateY(6px); } }
+/* Out of the page entirely while in Settings (not just invisible): coming back lays it
+   out and paints it fresh. Toggling visibility on this scroller could leave a stale,
+   empty paint in WebView2 until something else forced a redraw. */
+body.in-settings #scroller { display: none; }
+.sh-head { display: none; }
+.sh-body { flex: 1; overflow-y: auto; padding: 62px 28px 56px var(--pg-left); }
+:root { --pg-left: clamp(28px, 6.5vw, 100px); }
+body.in-settings .toolbar { padding-left: var(--pg-left); }
+.sh-body > * { max-width: 720px; }
+.pg-title {
+  font: 700 28px/1.15 var(--display); letter-spacing: -.025em; margin-bottom: 4px;
+  background: linear-gradient(180deg, #ffffff 30%, #a9a9b2); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.sec { margin-top: 22px; }
+.sec h3 { font-size: 11px; font-weight: 600; color: var(--label-3); margin: 0 0 7px 1px; }
+.group { background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.018)); box-shadow: inset 0 1px 0 rgba(255,255,255,.055), inset 0 0 0 1px rgba(255,255,255,.035), 0 10px 26px -16px rgba(0,0,0,.9); }
+.row { position: relative; display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 8px 14px; transition: opacity .2s; }
+.row + .row::before { content: ""; position: absolute; left: 14px; right: 0; top: 0; height: 1px; background: var(--hairline); }
+.row.disabled { opacity: .35; pointer-events: none; }
+.row .l { flex: 1; min-width: 0; }
+.row .l b { font-weight: 500; display: block; }
+.row .l span { color: var(--label-2); font-size: 12px; display: block; }
+.row .c { display: flex; align-items: center; gap: 10px; }
+.row .c input[type=range] { width: 130px; }
+.row .val { min-width: 60px; text-align: right; color: var(--label-2); font-variant-numeric: tabular-nums; }
+/* Inputs are recessed wells, like the search field. */
+.row .text, .hotkey {
+  background: linear-gradient(180deg, rgba(0,0,0,.22), rgba(255,255,255,.025)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05), inset 0 1px 2px rgba(0,0,0,.35);
+}
+.row .text { width: 200px; height: 26px; padding: 0 9px; border: 0; outline: 0; }
+.row .text:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+.row .num-in { width: 56px; }
+.row .select { width: 200px; height: 26px; }
+.row .btn { height: 26px; }
+/* Slim switch: a recessed track, a small square knob; red when on. */
+.switch {
+  position: relative; width: 28px; height: 14px; flex: none; cursor: default; padding: 0;
+  background: rgba(0,0,0,.25); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1), inset 0 1px 2px rgba(0,0,0,.4); transition: background .25s, box-shadow .25s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 8px; height: 8px;
+  background: rgba(255,255,255,.45); transition: transform .35s var(--ease), background .25s;
+}
+.switch:hover::after { background: rgba(255,255,255,.65); }
+.switch.on { background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
+.switch.on::after { transform: translateX(14px); background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.meter { position: relative; width: 120px; height: 4px; background: var(--fill-2); overflow: hidden; }
+.meter i { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, #5fbf8f 0%, #5fbf8f 70%, #e2c25b 85%, #e0706b 100%); background-size: 120px 100%; }
+.meter.idle { visibility: hidden; }
+.hotkey { display: flex; align-items: center; gap: 4px; width: 200px; height: 26px; padding: 0 8px; }
+.hotkey:hover { filter: brightness(1.3); }
+.hotkey.listening { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+.sh-foot {
+  display: flex; align-items: center; gap: 8px; padding: 12px 28px 12px var(--pg-left); flex: none; animation: rise .3s var(--ease);
+  background: linear-gradient(180deg, rgba(14, 12, 13, .85), rgba(9, 9, 11, .9)); backdrop-filter: var(--blur); box-shadow: 0 -1px 0 var(--hairline-2);
+}
+.sh-foot span { max-width: none; }
+.sh-foot:not(.on) { display: none; }
+.sh-foot span { flex: 1; color: var(--label-2); }
+.banner { margin-top: 14px; padding: 9px 12px; background: rgba(224,112,107,.1); box-shadow: inset 2px 0 0 var(--bad); color: #f0b3b0; }
+
+/* ---------------------------------------------------------------- onboarding (first run) */
+.ob {
+  position: fixed; inset: 0; z-index: 150; display: grid; place-items: center;
+  background:
+    radial-gradient(760px 520px at 50% 34%, rgba(140, 20, 26, .11), transparent 70%),
+    radial-gradient(1000px 680px at 0% -12%, rgba(140, 20, 26, .08), transparent 70%),
+    linear-gradient(180deg, #0c0a0b, var(--bg) 70%);
+}
+.ob.fadein { animation: fade .4s var(--ease); } /* replayed from Settings; on first run it's simply there */
+.ob[hidden] { display: none; }
+.ob.out { opacity: 0; transition: opacity .45s var(--ease); pointer-events: none; }
+.ob-stage { width: min(460px, calc(100vw - 48px)); }
+.ob-page { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.ob-page > * { animation: ob-rise .7s var(--ease) both; animation-delay: var(--d, 0ms); }
+.ob-page.leave { animation: ob-leave .2s ease-in forwards; }
+@keyframes ob-rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes ob-leave { to { opacity: 0; transform: translateY(-8px); } }
+.ob h1 {
+  font: 700 30px/1.15 var(--display); letter-spacing: -.025em; margin-top: 36px;
+  background: linear-gradient(180deg, #ffffff 30%, #a9a9b2); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.ob p { color: var(--label-2); font-size: 14px; line-height: 1.55; margin-top: 10px; max-width: 390px; }
+.ob .btn.primary { height: 36px; padding: 0 26px; margin-top: 30px; font-size: 13.5px; }
+.ob .group { width: 100%; margin-top: 26px; text-align: left; }
+.ob-foot { position: fixed; left: 0; right: 0; bottom: 30px; display: flex; justify-content: center; pointer-events: none; }
+.ob-dots { display: flex; gap: 6px; }
+.ob-dots i { width: 6px; height: 6px; background: rgba(255,255,255,.16); transition: width .45s var(--ease), background .3s; }
+.ob-dots i.on { width: 22px; background: rgba(255,255,255,.85); }
+.ob-skip { position: fixed; right: 24px; bottom: 20px; }
+
+/* The mark: the red dot pops in, the in/out brackets fly in, turn around it in two
+   snaps until they've swapped places, close on it like a shutter, then it breathes. */
+.ob-mark { width: 112px; height: 112px; overflow: visible; stroke: none; shape-rendering: geometricPrecision; }
+.ob-mark * { transform-box: view-box; transform-origin: 8px 8px; }
+.ob-dot { animation: ob-pop .55s cubic-bezier(.34, 1.56, .64, 1) .1s both, ob-flash .5s cubic-bezier(.5, 0, .3, 1) 2.5s; }
+@keyframes ob-pop { from { transform: scale(0); } }
+@keyframes ob-flash { 45% { transform: scale(1.35); } }
+.ob-in { animation: ob-fly-in .85s var(--ease) .35s both, ob-close-in .5s cubic-bezier(.5, 0, .3, 1) 2.5s; }
+.ob-out { animation: ob-fly-out .85s var(--ease) .35s both, ob-close-out .5s cubic-bezier(.5, 0, .3, 1) 2.5s; }
+@keyframes ob-fly-in { from { opacity: 0; transform: translate(-6px, -6px); } }
+@keyframes ob-fly-out { from { opacity: 0; transform: translate(6px, 6px); } }
+@keyframes ob-close-in { 45% { transform: translate(.9px, .9px); } }
+@keyframes ob-close-out { 45% { transform: translate(-.9px, -.9px); } }
+.ob-pair { animation: ob-spin 1.2s 1.15s both; }
+@keyframes ob-spin {
+  0% { transform: rotate(0); animation-timing-function: cubic-bezier(.75, 0, .2, 1); }
+  42% { transform: rotate(90deg); }
+  58% { transform: rotate(90deg); animation-timing-function: cubic-bezier(.75, 0, .2, 1); }
+  100% { transform: rotate(180deg); }
+}
+.ob-ring { fill: none; stroke: #ff453a; stroke-width: 1.5px; vector-effect: non-scaling-stroke; opacity: 0;
+  animation: ob-ring .75s ease-out 1.65s, ob-ring .75s ease-out 2.35s, ob-ring-loop 2.6s ease-out 3.2s infinite; }
+@keyframes ob-ring { from { opacity: .75; transform: scale(1); } to { opacity: 0; transform: scale(3.6); } }
+@keyframes ob-ring-loop { 0% { opacity: .45; transform: scale(1); } 40%, 100% { opacity: 0; transform: scale(3.4); } }
+
+/* Page 2: the hotkey being pressed, and what you get. */
+.ob-visual { display: flex; flex-direction: column; align-items: center; gap: 22px; }
+.ob-keys { display: flex; align-items: center; gap: 12px; }
+.ob-plus { color: var(--label-3); font: 500 20px var(--display); }
+.ob-key {
+  min-width: 78px; height: 78px; padding: 0 18px; display: grid; place-items: center; font: 600 24px var(--display); color: var(--label);
+  background: linear-gradient(180deg, #2b2a2f, #18171a);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,255,255,.06), 0 6px 0 #0a0a0c, 0 10px 24px rgba(0,0,0,.7);
+  animation: ob-press 2.8s var(--ease) 1s infinite;
+}
+@keyframes ob-press {
+  0%, 28%, 100% { transform: none; }
+  34% { transform: translateY(5px); box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 0 1px rgba(255,255,255,.06), 0 1px 0 #0a0a0c, 0 3px 10px rgba(0,0,0,.7); }
+  46% { transform: none; }
+}
+.ob-saved {
+  display: flex; align-items: center; gap: 9px; padding: 8px 14px 8px 12px; font-weight: 500; color: var(--label-2);
+  background: linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.02)); box-shadow: inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px rgba(255,255,255,.05), 0 10px 26px -12px rgba(0,0,0,.9);
+  opacity: 0; animation: ob-saved 2.8s var(--ease) 1s infinite;
+}
+.ob-saved i { width: 7px; height: 7px; background: var(--good); }
+@keyframes ob-saved { 0%, 36% { opacity: 0; transform: translateY(6px); } 46%, 82% { opacity: 1; transform: none; } 96%, 100% { opacity: 0; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ob *, .ob-mark * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; } }
+
+/* ---------------------------------------------------------------- menus / alerts / toasts (materials) */
+.menu {
+  position: fixed; z-index: 80; min-width: 196px; padding: 5px; display: none;
+  background: linear-gradient(180deg, rgba(28,28,32,.84), rgba(16,16,19,.88)); backdrop-filter: var(--blur);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), inset 0 1px 0 rgba(255,255,255,.07), 0 18px 48px rgba(0,0,0,.6);
+}
+.menu.on { display: block; animation: pop .22s var(--ease); transform-origin: top left; }
+@keyframes pop { from { opacity: 0; transform: scale(.96) translateY(-3px); } }
+.menu button { display: flex; align-items: center; gap: 9px; width: 100%; height: 28px; padding: 0 9px; color: var(--label); text-align: left; }
+.menu button svg { color: var(--label-2); }
+.menu button:hover { background: var(--accent); }
+.menu button:hover svg { color: #fff; }
+.menu button.danger { color: #ff8a84; }
+.menu button.danger:hover { background: #c9433d; color: #fff; }
+.menu hr { border: 0; height: 1px; background: var(--hairline-2); margin: 5px 9px; }
+.scrim { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.45); display: none; place-items: center; }
+.scrim.on { display: grid; animation: fade .2s; }
+.modal {
+  width: 360px; text-align: center; animation: pop .25s var(--ease);
+  background: var(--material-thick); backdrop-filter: var(--blur); box-shadow: inset 0 0 0 1px var(--hairline-2), 0 30px 80px rgba(0,0,0,.6);
+}
+.modal .mb { padding: 22px 22px 18px; }
+.modal h3 { font: 600 15px var(--display); margin-bottom: 4px; }
+.modal p { color: var(--label-2); }
+.modal .mf { display: flex; gap: 8px; padding: 0 22px 20px; }
+.modal .mf .btn { flex: 1; justify-content: center; }
+.field { width: 100%; height: 30px; padding: 0 9px; margin-top: 12px; background: rgba(0,0,0,.25); border: 0; outline: 0; box-shadow: inset 0 0 0 1px var(--hairline-2); text-align: left; }
+.field:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+.toasts { position: fixed; left: calc(50% + var(--side) / 2); bottom: 24px; transform: translateX(-50%); z-index: 95; display: grid; gap: 6px; justify-items: center; pointer-events: none; }
+body:has(.theater.on) .toasts { left: 50%; }
+.toast {
+  display: flex; align-items: center; gap: 9px; padding: 9px 15px 9px 12px; font-weight: 500;
+  background: var(--material-thick); backdrop-filter: var(--blur); box-shadow: inset 0 0 0 1px var(--hairline-2), 0 12px 36px rgba(0,0,0,.5);
+  animation: rise .35s var(--ease); transition: opacity .3s, transform .3s var(--ease);
+}
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+.toast::before { content: ""; width: 7px; height: 7px; background: var(--good); }
+.toast.err::before { background: var(--bad); }
+.toast.out { opacity: 0; transform: translateY(6px); }
+.toast.act { pointer-events: auto; padding-right: 6px; }
+.toast.act::before { background: var(--label-3); }
+.toast.act .btn { height: 26px; color: var(--accent); font-weight: 600; margin-left: 6px; }
+/* Work in progress on a button: it holds still and a line fills along its bottom. */
+.btn.working, .quick button.working { position: relative; overflow: hidden; pointer-events: none; }
+.btn.working::after, .quick button.working::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: currentColor; opacity: .5;
+  transform: scaleX(var(--p, 0)); transform-origin: left; transition: transform .25s linear;
+}
+.quick button.working svg { animation: blink 1s ease-in-out infinite alternate; }
+.btn.worked, .quick button.worked { pointer-events: none; }
+.btn.working, .btn.worked { justify-content: center; }
+.btn.worked svg, .quick button.worked svg { animation: pop .25s var(--ease); }
+/* Copied: the check draws itself and a light passes over the button. */
+.worked svg path { stroke-dasharray: 16; animation: draw .4s var(--ease) .05s both; }
+@keyframes draw { from { stroke-dashoffset: 16; } }
+.btn.worked, .quick button.worked { position: relative; overflow: hidden; }
+.btn.worked::before, .quick button.worked::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.22) 50%, transparent 70%);
+  transform: translateX(-100%); animation: sweep .7s var(--ease) .05s;
+}
+@keyframes sweep { to { transform: translateX(100%); } }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } }
+.toast.busy { position: relative; overflow: hidden; min-width: 230px; }
+.toast.busy::before { background: var(--label-3); animation: blink 1s ease-in-out infinite alternate; }
+@keyframes blink { to { opacity: .25; } }
+.toast .pct { margin-left: auto; color: var(--label-2); font-variant-numeric: tabular-nums; }
+.toast .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--label-2); transform: scaleX(0); transform-origin: left; transition: transform .2s linear; }
+::view-transition-group(clip) { animation-duration: .5s; animation-timing-function: var(--ease); }
+::view-transition-old(clip), ::view-transition-new(clip) { animation-duration: .5s; height: 100%; object-fit: cover; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .32s; }
+html.vt .theater.on { animation: none; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 1ms !important; transition-duration: 1ms !important; } }
+</style>
+</head>
+<body>
+<div class="winctl" id="winctl">
+  <button data-op="min" title="Minimize" aria-label="Minimize" tabindex="-1"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+  <button data-op="max" title="Maximize" aria-label="Maximize" tabindex="-1"><svg class="i-max" viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg><svg class="i-restore" viewBox="0 0 10 10"><path d="M.5 2.5h7v7h-7z"/><path d="M2.5 2.5V.5h7v7h-2"/></svg></button>
+  <button data-op="close" class="close" title="Close" aria-label="Close" tabindex="-1"><svg viewBox="0 0 10 10"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></button>
+</div>
+<div class="rz n" data-d="n"></div><div class="rz s" data-d="s"></div><div class="rz e" data-d="e"></div><div class="rz w" data-d="w"></div>
+<div class="rz nw" data-d="nw"></div><div class="rz ne" data-d="ne"></div><div class="rz sw" data-d="sw"></div><div class="rz se" data-d="se"></div>
+
+<aside class="side" id="side">
+  <div class="side-top"></div>
+  <i class="nav-thumb" id="nav-thumb"></i>
+  <label class="search" title="Search (/)">
+    <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+    <input id="q" placeholder="Search" spellcheck="false" aria-label="Search clips">
+  </label>
+  <nav class="nav" id="nav" aria-label="Clips"></nav>
+  <div class="side-foot">
+    <div class="status" id="status"></div>
+    <button class="nav-item" id="open-settings">
+      <svg viewBox="0 0 16 16"><path d="M2 4h6M12 4h2M2 8h2M8 8h6M2 12h8"/><path d="M8 2.5h4v3H8zM4 6.5h4v3H4zM10 10.5h4v3h-4z"/></svg><span class="nm">Settings</span>
+    </button>
+  </div>
+</aside>
+<header class="toolbar"><div class="tb-title" id="tb-title"></div></header>
+<div class="logo pre" id="logo" aria-hidden="true"><svg viewBox="0 0 16 16"><path class="lg-in" fill="#efefef" d="M2 3h5v2H4v3H2z"/><path class="lg-out" fill="#efefef" d="M9 11h3V8h2v5H9z"/><path class="lg-dot" fill="#ff453a" d="M7 7h2v2H7z"/></svg></div>
+
+<div class="scroller" id="scroller">
+  <div class="content">
+    <div class="head" id="head">
+      <div><h1 id="h-title">All Clips</h1><div class="sub num" id="h-sub"></div></div>
+      <div class="spacer"></div>
+      <select class="select" id="sort" aria-label="Sort clips">
+        <option value="new">Newest</option>
+        <option value="old">Oldest</option>
+        <option value="long">Longest</option>
+        <option value="big">Largest</option>
+      </select>
+      <button class="btn" id="open-folder"><svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/></svg>Open Folder</button>
+    </div>
+    <div id="groups"></div>
+  </div>
+</div>
+
+<!-- player -->
+<section class="theater" id="theater">
+  <div class="th-top">
+    <button class="btn plain icon-btn" id="back" title="Back (Esc)"><svg viewBox="0 0 16 16"><path d="M10 3L5 8l5 5"/></svg></button>
+    <div class="th-title">
+      <h2 id="p-title"></h2>
+      <div class="m num" id="p-sub"></div>
+    </div>
+    <button class="btn primary" id="p-share" title="Copy for Discord (D)"><svg viewBox="0 0 16 16"><path d="M8 10V2M5 5l3-3 3 3M4.5 7.5h-2v6.5h11V7.5h-2"/></svg>Copy for Discord</button>
+    <button class="btn" id="p-copy" title="Copy (C)"><svg viewBox="0 0 16 16"><path d="M5.5 5.5h8v8h-8z"/><path d="M10.5 5.5v-3h-8v8h3"/></svg>Copy</button>
+    <button class="btn" id="p-reveal"><svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/></svg>Show in Folder</button>
+    <button class="btn icon-btn" id="p-more" title="More"><svg viewBox="0 0 16 16"><path d="M3 8h.01M8 8h.01M13 8h.01" stroke-width="2.4"/></svg></button>
+  </div>
+  <div class="stage paused" id="stage">
+    <canvas id="ambient" width="32" height="18" aria-hidden="true"></canvas>
+    <video id="video" preload="auto" playsinline></video>
+    <div class="big-play"><svg viewBox="0 0 16 16"><path d="M4 2.5l10 5.5-10 5.5z"/></svg></div>
+    <div class="hud" id="hud">
+      <div class="timeline" id="tl">
+        <div class="tl-track"></div>
+        <div class="tl-range" id="tl-range"></div>
+        <div class="tl-played" id="tl-played"></div>
+        <div class="tl-handle" id="tl-a" role="slider" tabindex="0" aria-label="Trim start" title="Trim start (I)"><span class="tl-tip num"></span></div>
+        <div class="tl-handle" id="tl-b" role="slider" tabindex="0" aria-label="Trim end" title="Trim end (O)"><span class="tl-tip num"></span></div>
+        <div class="tl-head" id="tl-head"></div>
+        <div class="tl-hover" id="tl-hover">0:00</div>
+      </div>
+      <div class="ctl-row">
+        <button class="btn plain icon-btn" id="play" title="Play (Space)" aria-label="Play or pause"></button>
+        <div class="time num" id="time"><b>0:00</b> / 0:00</div>
+        <div class="vol">
+          <button class="btn plain icon-btn" id="mute" title="Mute (M)" aria-label="Mute"></button>
+          <input type="range" id="volume" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+        </div>
+        <div class="spacer"></div>
+        <div class="trim-info num" id="trim-info"></div>
+        <button class="btn plain" id="trim-reset">Reset</button>
+        <button class="btn" id="trim-save" disabled>
+          <svg viewBox="0 0 16 16"><circle cx="4" cy="12" r="2"/><circle cx="4" cy="4" r="2"/><path d="M5.6 5.2L14 12M5.6 10.8L14 4"/></svg>
+          <span>Save Trimmed Copy</span>
+        </button>
+        <button class="btn plain icon-btn" id="fs" title="Fullscreen (F)"><svg viewBox="0 0 16 16"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- settings -->
+<div class="sheet-scrim" id="drawer-scrim"></div>
+<section class="sheet" id="drawer" aria-label="Settings">
+  <div class="sh-head">
+    <h2>Settings</h2>
+    <button class="btn plain icon-btn" id="close-settings" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+  </div>
+  <div class="sh-body" id="settings"></div>
+  <div class="sh-foot" id="savebar">
+    <span>Unsaved changes</span>
+    <button class="btn plain" id="discard">Discard</button>
+    <button class="btn primary" id="save">Save</button>
+  </div>
+</section>
+
+<div class="ob" id="ob" role="dialog" aria-modal="true" aria-label="Welcome to Rec" hidden>
+  <div class="ob-stage" id="ob-stage"></div>
+  <div class="ob-foot"><div class="ob-dots" id="ob-dots"><i></i><i></i><i></i></div></div>
+  <button class="btn plain ob-skip" id="ob-skip">Skip</button>
+</div>
+
+<div class="menu" id="menu"></div>
+<div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
+<div class="toasts" id="toasts"></div>
+
+<script>
+// ------------------------------------------------------------ bridge
+const pending = new Map();
+let seq = 0;
+function call(cmd, args = {}) {
+  return new Promise((res, rej) => {
+    const id = ++seq;
+    pending.set(id, { res, rej });
+    window.ipc.postMessage(JSON.stringify({ id, cmd, args }));
+  });
+}
+window.__reply = (id, data, err) => {
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  err ? p.rej(new Error(err)) : p.res(data);
+};
+window.__event = (name, data) => {
+  if (name === 'micLevel') { S.levelEvents = (S.levelEvents || 0) + 1; return onMicLevel(data); }
+  if (name === 'win') {
+    document.body.classList.toggle('max', !!data.max);
+    $('#winctl [data-op=max]').title = data.max ? 'Restore' : 'Maximize';
+    return;
+  }
+  if (name === 'shareProgress') { S.shareEvents = (S.shareEvents || 0) + 1; sharing.get(data.path)?.set(data.p); return; }
+  if (name !== 'thumbs') return;
+  for (const [key, url] of Object.entries(data)) {
+    for (const c of S.clips) if (c.key === key) c.thumb = url;
+    document.querySelectorAll(`.card[data-key="${key}"]`).forEach(el => setThumb(el, url));
+  }
+};
+
+// ------------------------------------------------------------ helpers
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ICON = {
+  play: '<svg viewBox="0 0 16 16" style="fill:currentColor;stroke:none"><path d="M4 2.5l10 5.5-10 5.5z"/></svg>',
+  pause: '<svg viewBox="0 0 16 16" style="fill:currentColor;stroke:none"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>',
+  vol: '<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11.5 5.5c1 1.4 1 3.6 0 5M13.5 3.5c2 2.6 2 6.4 0 9"/></svg>',
+  mute: '<svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11 6l4 4M15 6l-4 4"/></svg>',
+  edit: '<svg viewBox="0 0 16 16"><path d="M10.5 2.5l3 3-8 8h-3v-3z"/></svg>',
+  ext: '<svg viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5L7 9M11.5 9.5v4h-9v-9h4"/></svg>',
+  trash: '<svg viewBox="0 0 16 16"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/></svg>',
+  copy: '<svg viewBox="0 0 16 16"><path d="M5.5 5.5h8v8h-8z"/><path d="M10.5 5.5v-3h-8v8h3"/></svg>',
+  share: '<svg viewBox="0 0 16 16"><path d="M8 10V2M5 5l3-3 3 3M4.5 7.5h-2v6.5h11V7.5h-2"/></svg>',
+  folder: '<svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/></svg>',
+  film: '<svg viewBox="0 0 16 16"><path d="M2 2.5h12v11H2zM5 2.5v11M11 2.5v11M2 5.5h3M2 8h3M2 10.5h3M11 5.5h3M11 8h3M11 10.5h3"/></svg>',
+};
+function fmtDur(s, ms = false) {
+  if (!isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60), r = s - m * 60;
+  return ms ? `${m}:${r.toFixed(1).padStart(4, '0')}` : `${m}:${String(Math.floor(r)).padStart(2, '0')}`;
+}
+function fmtSize(b) {
+  if (b >= 1 << 30) return (b / (1 << 30)).toFixed(1) + ' GB';
+  if (b >= 1 << 20) return Math.round(b / (1 << 20)) + ' MB';
+  return Math.max(1, Math.round(b / 1024)) + ' KB';
+}
+function fmtTime(ms) { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+function dayLabel(ms) {
+  const d = new Date(ms), now = new Date();
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 864e5);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  if (diff < 7) return d.toLocaleDateString([], { weekday: 'long' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+}
+// Generated names are "<Game> <date>" or, for auto clips, "<Game> <date> 2 kills";
+// show those as "Game" / "Game · 2 kills".
+const GEN = /^\s*\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?: (kill|\d+ kills))?$/;
+function genMatch(c) { return c.name.startsWith(c.game) ? GEN.exec(c.name.slice(c.game.length)) : null; }
+function isAutoName(c) { return !!genMatch(c); }
+function displayName(c) {
+  const m = genMatch(c);
+  if (!m) return c.name;
+  return m[1] ? `${c.game} · ${m[1] === 'kill' ? 'Kill' : m[1]}` : c.game;
+}
+// Sound effects live in the app (real recordings, played natively); they follow
+// the Sounds switch in Settings.
+function sfx(name) { call('sound', { name }).catch(() => {}); }
+function toast(msg, err = false) {
+  if (err) sfx('error');
+  const t = document.createElement('div');
+  t.className = 'toast' + (err ? ' err' : '');
+  t.textContent = msg;
+  $('#toasts').append(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, err ? 4500 : 2400);
+}
+function setRangeFill(el) { el.style.setProperty('--p', (el.value - el.min) / (el.max - el.min) * 100 + '%'); }
+
+// ------------------------------------------------------------ state
+const S = { clips: [], icons: {}, sig: '', game: null, kills: false, q: '',sort: 'new', cur: null, hotkey: 'F8', clipSeconds: 30, running: true, mics: [], listening: false };
+
+async function refresh() {
+  let r;
+  try { r = await call('list'); } catch (e) { return; }
+  const keyChanged = r.hotkey !== S.hotkey || r.clipSeconds !== S.clipSeconds;
+  S.hotkey = r.hotkey; S.clipSeconds = r.clipSeconds;
+  setStatus(r.running);
+  S.icons = r.icons || {};
+  const sig = r.clips.map(c => c.key).join('|') + JSON.stringify(S.icons);
+  S.clips = r.clips;
+  if (sig !== S.sig || keyChanged) {
+    S.sig = sig;
+    if (S.game && !S.clips.some(c => c.game === S.game)) S.game = null;
+    renderAll();
+  }
+  prepareNewest();
+}
+
+function setStatus(running) {
+  S.running = running;
+  const el = $('#status');
+  el.classList.toggle('off', !running);
+  el.title = running ? `Press ${prettyHotkey(S.hotkey).join('+')} to save a clip` : '';
+  el.innerHTML = running
+    ? `<span class="dot"></span>Recording<kbd>${esc(prettyHotkey(S.hotkey).join('+'))}</kbd>`
+    : `<span class="dot"></span>Not recording<button id="start-rec">Start</button>`;
+  const b = $('#start-rec');
+  if (b) b.onclick = async () => { await call('startRecorder'); toast('Starting recorder'); setTimeout(refresh, 1500); };
+}
+
+function renderAll() { renderNav(); renderGrid(); }
+
+// ------------------------------------------------------------ sidebar
+const NAV_ICON = {
+  all: '<svg viewBox="0 0 16 16"><path d="M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z"/></svg>',
+  kills: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/><path d="M8 1v4M8 11v4M1 8h4M11 8h4"/></svg>',
+};
+// The game's own icon (cached from its exe when you clip it), else its first letter.
+function monogram(g) { return `<span class="mono">${esc((g.trim()[0] || '?').toUpperCase())}</span>`; }
+function gameIcon(g) { return S.icons[g] ? `<img class="gicon" src="${S.icons[g]}" data-g="${esc(g)}" alt="">` : monogram(g); }
+function isKill(c) { const m = genMatch(c); return !!(m && m[1]); }
+function viewTitle() { return S.kills ? 'Kills' : S.game || 'All Clips'; }
+function setView(game, kills) {
+  const same = S.game === game && S.kills === kills;
+  S.game = game; S.kills = kills;
+  if (same) { $('#scroller').scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  renderAll();
+  $('#scroller').scrollTop = 0;
+  easeIn($('#scroller .content'));
+}
+/** New content settles in: a short fade and lift. */
+function easeIn(el) {
+  // One run per frame (leaving Settings for a view asks twice), started after the new
+  // layout is in. If it can't play, cancel it: content must never be left invisible.
+  el.getAnimations().forEach(a => a.cancel());
+  const tok = el._ease = (el._ease || 0) + 1;
+  requestAnimationFrame(() => {
+    if (el._ease !== tok) return;
+    const a = el.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.32,.72,0,1)' });
+    setTimeout(() => { if (a.playState !== 'finished') a.cancel(); }, 650);
+  });
+}
+/** One selection plate for the whole sidebar, Settings included. It travels as a
+ *  slightly stretched bar (the stretch is capped, so long jumps don't smear across the
+ *  list), settles into the new item, and that item's icon pops. */
+function moveThumb(animate = true) {
+  const th = $('#nav-thumb');
+  const on = settingsOpen() ? $('#open-settings') : $('#nav .nav-item.on');
+  if (!on) { th.style.opacity = 0; return; }
+  const top = $('#side').getBoundingClientRect().top;
+  const now = th.getBoundingClientRect(); // where it is right now, mid-animation included
+  const [y0, h0] = [now.top - top, now.height];
+  const [y1, h1] = [Math.round(on.getBoundingClientRect().top - top), on.offsetHeight];
+  th.getAnimations().forEach(a => a.cancel());
+  th.style.transform = `translateY(${y1}px)`; th.style.height = h1 + 'px'; th.style.opacity = 1;
+  const d = Math.abs(y1 - y0);
+  if (!animate || !S.thumbShown || d < 1) { S.thumbShown = true; return; }
+  const stretch = Math.min(d * .5, 26);
+  const c0 = y0 + h0 / 2, c1 = y1 + h1 / 2;
+  const midH = h1 + stretch, midC = c0 + (c1 - c0) * .55;
+  const dur = Math.min(460, 300 + d * .4);
+  th.animate([
+    { transform: `translateY(${y0}px)`, height: `${h0}px`, opacity: 1, easing: 'cubic-bezier(.5, 0, .75, .4)' },
+    { transform: `translateY(${midC - midH / 2}px)`, height: `${midH}px`, opacity: d > 120 ? .75 : 1, offset: .45, easing: 'cubic-bezier(.2, .7, .25, 1)' },
+    { transform: `translateY(${y1}px)`, height: `${h1}px`, opacity: 1 },
+  ], { duration: dur });
+  on.querySelector('svg, .mono, .gicon')?.animate(
+    [{ transform: 'none' }, { transform: 'scale(1.22)' }, { transform: 'none' }],
+    { duration: 360, delay: dur * .5, easing: 'cubic-bezier(.3, 0, .2, 1)' });
+}
+addEventListener('resize', () => moveThumb(false));
+$('#nav').addEventListener('scroll', () => moveThumb(false), { passive: true });
+function renderNav() {
+  const all = liveClips();
+  const games = new Map();
+  for (const c of all) games.set(c.game, (games.get(c.game) || 0) + 1);
+  const kills = all.filter(isKill).length;
+  const item = (data, on, icon, name, n) =>
+    `<button class="nav-item${on ? ' on' : ''}" ${data}>${icon}<span class="nm">${esc(name)}</span><span class="n num">${n}</span></button>`;
+  let h = item('data-view="all"', !S.game && !S.kills, NAV_ICON.all, 'All Clips', all.length);
+  if (kills || S.kills) h += item('data-view="kills"', S.kills, NAV_ICON.kills, 'Kills', kills);
+  if (games.size) h += '<h4>Games</h4>' + [...games].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([g, n]) => item(`data-game="${esc(g)}"`, S.game === g, gameIcon(g), g, n)).join('');
+  const el = $('#nav');
+  el.innerHTML = h;
+  moveThumb();
+  // An icon that fails to load falls back to the letter.
+  el.querySelectorAll('img.gicon').forEach(i => i.onerror = () => { i.outerHTML = monogram(i.dataset.g); });
+  el.querySelectorAll('.nav-item').forEach(b => b.onclick = () => {
+    if (settingsOpen()) { if (!closeSettings(false)) return; S.game = S.kills = undefined; }
+    if (b.dataset.view) setView(null, b.dataset.view === 'kills');
+    else setView(b.dataset.game, false);
+  });
+  if (!settingsOpen()) $('#tb-title').textContent = viewTitle();
+}
+
+// ------------------------------------------------------------ grid
+function visibleClips() {
+  const q = S.q.trim().toLowerCase();
+  const list = liveClips().filter(c => (!S.game || c.game === S.game) && (!S.kills || isKill(c)) && (!q ||(c.name + ' ' + c.game).toLowerCase().includes(q)));
+  const by = { new: (a, b) => b.modified - a.modified, old: (a, b) => a.modified - b.modified, long: (a, b) => b.duration - a.duration, big: (a, b) => b.size - a.size }[S.sort];
+  return list.sort(by);
+}
+
+function renderGrid() {
+  const list = visibleClips();
+  const root = $('#groups');
+  $('#head').style.display = S.clips.length ? '' : 'none';
+  $('#h-title').textContent = viewTitle();
+  const bytes = list.reduce((a, c) => a + c.size, 0);
+  $('#h-sub').textContent = `${list.length} clip${list.length === 1 ? '' : 's'}` + (bytes ? ` · ${fmtSize(bytes)}` : '');
+  if (!S.clips.length) {
+    root.innerHTML = `<div class="empty full"><div class="glyph">${ICON.film}</div><b>No Clips Yet</b>
+      <div>Press<kbd>${esc(prettyHotkey(S.hotkey).join(' + '))}</kbd>in a game to save the last ${S.clipSeconds} seconds.</div></div>`;
+    return;
+  }
+  if (!list.length) {
+    const searching = !!S.q.trim();
+    root.innerHTML = `<div class="empty full sub"><b>No Results</b>
+      <div>${searching ? `Nothing matches “${esc(S.q.trim())}”${S.game || S.kills ? ` in ${esc(viewTitle())}` : ''}.` : S.kills ? 'No kill clips yet.' : `No clips in ${esc(S.game || 'this view')}.`}</div>
+      <button class="btn" id="empty-action">${searching ? 'Clear Search' : 'Show All Clips'}</button></div>`;
+    $('#empty-action').onclick = () => {
+      if (searching) { S.q = ''; $('#q').value = ''; renderGrid(); $('#q').focus(); }
+      else setView(null, false);
+    };
+    return;
+  }
+  root.innerHTML = `<div class="grid${S.introDone ? '' : ' intro'}">${list.map(card).join('')}</div>`;
+  S.introDone = true;
+  root.querySelectorAll('.card').forEach(el => {
+    const c = S.clips.find(x => x.key === el.dataset.key);
+    el.querySelector('.open').onclick = () => openClip(c);
+    const th = el.querySelector('.thumb');
+    th.onclick = () => openClip(c);
+    th.onmousemove = e => {
+      const r = th.getBoundingClientRect();
+      th.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+      th.style.setProperty('--my', (e.clientY - r.top) + 'px');
+    };
+    el.onkeydown = e => {
+      // Menu key / Shift+F10 opens the clip menu; Delete deletes the focused clip.
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        const r = el.querySelector('.thumb').getBoundingClientRect();
+        clipMenu(c, r.left + 12, r.top + 12);
+      } else if (e.key === 'Delete') { e.preventDefault(); deleteClip(c); }
+    };
+    el.oncontextmenu = e => { e.preventDefault(); clipMenu(c, e.clientX, e.clientY); };
+    el.onmouseenter = () => startPreview(el, c);
+    el.onmouseleave = () => stopPreview(el);
+    el.querySelectorAll('.quick button').forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      const a = b.dataset.a;
+      if (a === 'share') shareClip(c);
+      if (a === 'copy') copyClip(c);
+      if (a === 'folder') call('reveal', { path: c.path });
+      if (a === 'delete') deleteClip(c);
+    });
+    if (c.thumb) setThumb(el, c.thumb);
+  });
+}
+
+function card(c, i) {
+  // The game is already in the title (generated names) or in the selected segment.
+  const showGame = !isAutoName(c) && !S.game;
+  const meta = [showGame ? c.game : null, dayLabel(c.modified), fmtTime(c.modified)].filter(Boolean).join(' · ');
+  return `<div class="card" data-key="${c.key}" style="--i:${Math.min(i, 16)}">
+    <div class="thumb">
+      <img alt=""><div class="spec"></div>
+      <div class="pill num">${fmtDur(c.duration)}</div>
+      ${(c.kills || []).filter(t => c.duration && t <= c.duration).map(t => `<i class="kt" data-t="${t}" style="left:${(t / c.duration * 100).toFixed(2)}%"></i>`).join('')}
+      <div class="quick">
+        <button data-a="share" title="Copy for Discord" aria-label="Copy ${esc(displayName(c))} for Discord">${ICON.share}</button>
+        <button data-a="copy" title="Copy" aria-label="Copy ${esc(displayName(c))}">${ICON.copy}</button>
+        <button data-a="folder" title="Show in Folder" aria-label="Show ${esc(displayName(c))} in folder">${ICON.folder}</button>
+        <button data-a="delete" class="del" title="Delete" aria-label="Delete ${esc(displayName(c))}">${ICON.trash}</button>
+      </div>
+    </div>
+    <button class="t open" title="${esc(displayName(c))}">${esc(displayName(c))}</button><div class="m num">${esc(meta)}</div>
+  </div>`;
+}
+
+function setThumb(cardEl, url) {
+  const img = cardEl.querySelector('img');
+  if (!img || img.getAttribute('src') === url) return;
+  img.onload = () => img.classList.add('ready');
+  img.src = url;
+}
+
+let previewTimer;
+function startPreview(el, c) {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    const th = el.querySelector('.thumb');
+    if (th.querySelector('video')) return;
+    const v = document.createElement('video');
+    v.muted = true; v.loop = true; v.playsInline = true;
+    // Start just before the first kill if there is one, else near the end (where
+    // the moment you saved usually is).
+    const from = c.kills?.length ? Math.max(0, c.kills[0] - 1.5) : Math.max(0, c.duration - 8);
+    v.src = c.url + '#t=' + from.toFixed(1);
+    v.oncanplay = () => { v.classList.add('on'); v.play().catch(() => {}); };
+    const bar = document.createElement('i');
+    bar.className = 'pv';
+    v.ontimeupdate = () => {
+      bar.style.transform = `scaleX(${Math.min(1, Math.max(0, (v.currentTime - from) / Math.max(.1, v.duration - from)))})`;
+      th.querySelectorAll('.kt').forEach(k => k.classList.toggle('past', v.currentTime >= +k.dataset.t));
+    };
+    th.querySelector('img').after(v);
+    th.append(bar);
+  }, 350);
+}
+function stopPreview(el) {
+  clearTimeout(previewTimer);
+  const v = el.querySelector('video');
+  if (v) { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
+  el.querySelector('.pv')?.remove();
+  el.querySelectorAll('.kt.past').forEach(k => k.classList.remove('past'));
+}
+
+// ------------------------------------------------------------ menus & alerts
+function openMenu(items, x, y) {
+  const m = $('#menu');
+  m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' : `<button data-i="${i}" class="${it.danger ? 'danger' : ''}">${it.icon || ''}${esc(it.label)}</button>`).join('');
+  m.classList.add('on');
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  m.querySelectorAll('button').forEach(b => b.onclick = () => { closeMenu(); items[b.dataset.i].run(); });
+}
+function closeMenu() { $('#menu').classList.remove('on'); }
+document.addEventListener('mousedown', e => { if (!e.target.closest('#menu')) closeMenu(); });
+
+function clipMenu(c, x, y) {
+  openMenu([
+    { label: 'Copy for Discord', icon: ICON.share, run: () => shareClip(c) },
+    { label: 'Copy', icon: ICON.copy, run: () => copyClip(c) },
+    { label: 'Show in Folder', icon: ICON.folder, run: () => call('reveal', { path: c.path }) },
+    { label: 'Open in Default Player', icon: ICON.ext, run: () => call('open', { path: c.path }) },
+    { label: 'Rename…', icon: ICON.edit, run: () => renameClip(c) },
+    '-',
+    { label: 'Delete', icon: ICON.trash, danger: true, run: () => deleteClip(c) },
+  ], x, y);
+}
+
+// Copying. What goes on the clipboard carries the logo; that copy is made ahead of
+// time when a clip is opened (prepareCopy), so Copy is usually instant. Discord
+// copies of clips over 10 MB are shrunk on the GPU first. Any wait shows on the
+// button itself (a line filling along its bottom), never in a pop-up. Nothing
+// leaves this PC.
+const sharing = new Map();
+function clipButtons(c, a) {
+  const header = S.cur?.path === c.path ? $(a === 'copy' ? '#p-copy' : '#p-share') : null;
+  return [header, document.querySelector(`.card[data-key="${c.key}"] [data-a="${a}"]`)].filter(Boolean);
+}
+// The button tells the whole story: a line fills along its bottom while it works
+// (only if that takes longer than a blink), then it says "Copied" with a check for
+// a moment. No pop-ups; only an error gets one, since it needs explaining.
+const CHECK = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>';
+function working(c, a, label) {
+  const els = clipButtons(c, a);
+  const orig = els.map(el => el.innerHTML);
+  const hasText = els.map(el => [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()));
+  // Hold each button's width so the row doesn't shift as its label changes.
+  const show = (el, i, icon, text) => { el.style.minWidth = el.style.minWidth || el.offsetWidth + 'px'; el.innerHTML = icon + (hasText[i] ? text : ''); };
+  let last = 0;
+  const timer = setTimeout(() => {
+    els.forEach((el, i) => {
+      el.classList.add('working');
+      el.style.setProperty('--p', last);
+      const icon = el.querySelector('svg')?.outerHTML || '';
+      show(el, i, icon, label);
+    });
+  }, 250);
+  const restore = () => els.forEach((el, i) => { el.classList.remove('working', 'worked'); el.style.removeProperty('--p'); el.style.minWidth = ''; el.innerHTML = orig[i]; });
+  return {
+    set(p) { last = p; els.forEach(el => el.style.setProperty('--p', p)); },
+    done(ok) {
+      clearTimeout(timer);
+      restore();
+      if (!ok) return;
+      els.forEach((el, i) => { el.classList.add('worked'); show(el, i, CHECK, 'Copied'); });
+      setTimeout(restore, 1800);
+    },
+  };
+}
+async function shareClip(c) {
+  if (!c || sharing.has(c.path)) return;
+  const w = working(c, 'share', c.size > 10e6 ? 'Shrinking' : 'Copying');
+  sharing.set(c.path, w);
+  let ok = false;
+  try { await call('shareDiscord', { path: c.path }); ok = true; sfx('copied'); }
+  catch (e) { toast(e.message, true); }
+  finally { w.done(ok); sharing.delete(c.path); }
+}
+async function copyClip(c) {
+  if (!c || sharing.has(c.path)) return;
+  const w = working(c, 'copy', 'Copying');
+  sharing.set(c.path, w);
+  let ok = false;
+  try { await call('copy', { path: c.path }); ok = true; sfx('copied'); }
+  catch (e) { toast(e.message, true); }
+  finally { w.done(ok); sharing.delete(c.path); }
+}
+// Copies are made ahead of time (on the GPU, one at a time, the newest request
+// winning): for a clip you've opened, once it's clear you're watching it rather
+// than flicking past, and for the newest clip when the window opens or a new one
+// arrives, since that's the one you're most likely to share.
+function prepareCopy(c) {
+  setTimeout(() => {
+    if (S.cur !== c || sharing.has(c.path) || !$('#theater').classList.contains('on')) return;
+    call('prepareCopy', { path: c.path }).catch(() => {});
+  }, 1500);
+}
+let preparedNewest = '';
+function prepareNewest() {
+  const c = S.clips[0];
+  if (!c || c.key === preparedNewest) return;
+  preparedNewest = c.key;
+  setTimeout(() => {
+    if (S.clips[0] !== c || S.cur || sharing.has(c.path)) return;
+    call('prepareCopy', { path: c.path }).catch(() => {});
+  }, 2000);
+}
+function modal(html, onOk) {
+  $('#modal').innerHTML = html;
+  $('#scrim').classList.add('on');
+  const close = () => $('#scrim').classList.remove('on');
+  $('#modal').querySelector('[data-cancel]').onclick = close;
+  const ok = $('#modal').querySelector('[data-ok]');
+  ok.onclick = async () => { ok.disabled = true; try { await onOk(); close(); } catch (e) { toast(e.message, true); ok.disabled = false; } };
+  const input = $('#modal').querySelector('input');
+  (input || $('#modal').querySelector('[data-focus]') || ok).focus();
+  if (input) { input.select(); input.onkeydown = e => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') close(); }; }
+}
+$('#scrim').onmousedown = e => { if (e.target.id === 'scrim') $('#scrim').classList.remove('on'); };
+
+// Deleting is undoable: the clip disappears at once, but the file only goes to
+// the Recycle Bin after the Undo toast has gone. Cancel is the default button, so
+// a stray Enter/Space can't confirm it.
+const pendingDelete = new Map();
+const UNDO_MS = 6000;
+function liveClips() { return pendingDelete.size ? S.clips.filter(c => !pendingDelete.has(c.path)) : S.clips; }
+function deleteClip(c) {
+  modal(`<div class="mb"><h3>Delete “${esc(displayName(c))}”?</h3><p>It will be moved to the Recycle Bin.</p></div>
+    <div class="mf"><button class="btn" data-cancel data-focus>Cancel</button><button class="btn danger" data-ok>Delete</button></div>`,
+    async () => {
+      if ($('#theater').classList.contains('on') && S.cur?.path === c.path) closeTheater();
+      const timer = setTimeout(async () => {
+        pendingDelete.delete(c.path);
+        try { await call('delete', { path: c.path }); } catch (e) { toast(e.message, true); }
+        S.sig = ''; refresh();
+      }, UNDO_MS);
+      pendingDelete.set(c.path, timer);
+      renderAll();
+      actionToast(`Deleted “${displayName(c)}”`, 'Undo', () => {
+        clearTimeout(timer);
+        pendingDelete.delete(c.path);
+        renderAll();
+      }, UNDO_MS);
+    });
+}
+function actionToast(msg, label, run, ms) {
+  const t = document.createElement('div');
+  t.className = 'toast act';
+  t.innerHTML = '<span></span><button class="btn plain"></button>';
+  t.firstChild.textContent = msg;
+  const b = t.lastChild;
+  b.textContent = label;
+  const close = () => { t.classList.add('out'); setTimeout(() => t.remove(), 300); };
+  b.onclick = () => { run(); close(); };
+  $('#toasts').append(t);
+  setTimeout(close, ms - 300);
+}
+function renameClip(c) {
+  modal(`<div class="mb"><h3>Rename Clip</h3><input class="field" value="${esc(c.name)}" spellcheck="false"></div>
+    <div class="mf"><button class="btn" data-cancel>Cancel</button><button class="btn primary" data-ok>Rename</button></div>`,
+    async () => {
+      const n = await call('rename', { path: c.path, name: $('#modal input').value });
+      S.sig = ''; await refresh();
+      if ($('#theater').classList.contains('on') && S.cur?.path === c.path) { S.cur = S.clips.find(x => x.path === n.path) || n; renderTheaterInfo(); }
+      toast('Renamed');
+    });
+}
+
+// ------------------------------------------------------------ player
+{
+  // Hidden ("pre") until the intro starts; the intro class comes off once it's
+  // over, so the plain logo is what stays, whatever the animations did.
+  const logo = $('#logo');
+  const intro = () => {
+    if (!logo.classList.contains('pre')) return;
+    logo.classList.replace('pre', 'intro');
+    setTimeout(() => logo.classList.remove('intro'), 1600);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(intro));
+  setTimeout(intro, 150); // in case frames are slow to come
+}
+const video = $('#video');
+const stage = $('#stage');
+const T = { a: 0, b: 0, dur: 0, drag: null };
+
+// The clip's thumbnail morphs into the player and back (View Transitions).
+function morph(update) {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) { update(); return null; }
+  document.documentElement.classList.add('vt');
+  const t = document.startViewTransition(update);
+  t.finished.finally(() => document.documentElement.classList.remove('vt'));
+  return t;
+}
+function visibleThumb(c) {
+  const el = c && document.querySelector(`.card[data-key="${c.key}"] .thumb`);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return r.bottom > 52 && r.top < innerHeight ? el : null;
+}
+function openClip(c) {
+  const th = $('#theater').classList.contains('on') ? null : visibleThumb(c);
+  if (th) th.style.viewTransitionName = 'clip';
+  const t = morph(() => {
+    if (th) { th.style.viewTransitionName = ''; video.style.viewTransitionName = 'clip'; }
+    showClip(c);
+  });
+  t?.finished.finally(() => { video.style.viewTransitionName = ''; });
+}
+function closeTheater() {
+  if (!$('#theater').classList.contains('on')) return;
+  const th = visibleThumb(S.cur);
+  video.style.viewTransitionName = th ? 'clip' : '';
+  const t = morph(() => {
+    video.style.viewTransitionName = '';
+    if (th) th.style.viewTransitionName = 'clip';
+    hideTheater();
+  });
+  t?.finished.finally(() => { if (th) th.style.viewTransitionName = ''; });
+}
+function showClip(c) {
+  S.cur = c;
+  video.poster = c.thumb || '';
+  $('#theater').classList.add('on');
+  T.dur = c.duration || 0; T.a = 0; T.b = T.dur;
+  video.src = c.url;
+  fitVideo();
+  renderTheaterInfo();
+  updateTrim();
+  wake();
+  video.play().catch(() => {});
+  prepareCopy(c);
+}
+function hideTheater() {
+  ambient.classList.remove('lit');
+  video.pause();
+  video.removeAttribute('src'); video.removeAttribute('poster'); video.load();
+  $('#theater').classList.remove('on');
+}
+function renderTheaterInfo() {
+  const c = S.cur;
+  $('#p-title').textContent = displayName(c);
+  $('#p-sub').textContent = [!isAutoName(c) ? c.game : null, dayLabel(c.modified) + ' at ' + fmtTime(c.modified), fmtDur(c.duration)].filter(Boolean).join(' · ');
+}
+
+// Fit the video to the stage at its own aspect ratio, scaling small clips up too.
+function fitVideo() {
+  const r = stage.getBoundingClientRect();
+  const deck = parseFloat(getComputedStyle(stage).paddingBottom) || 0;
+  const ar = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 16 / 9;
+  const w = Math.max(0, Math.min(r.width - 64, (r.height - deck - 8) * ar));
+  video.style.width = w + 'px';
+  video.style.height = (w / ar) + 'px';
+  $('#ambient').style.width = w + 'px';
+  $('#ambient').style.height = (w / ar) + 'px';
+}
+addEventListener('resize', () => { if ($('#theater').classList.contains('on')) fitVideo(); });
+
+// The HUD hides while playing and the mouse is still, and comes back on movement.
+let idleTimer;
+function wake() {
+  stage.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    const hud = $('#hud');
+    if (!video.paused && !T.drag && !hud.matches(':hover') && !hud.querySelector(':focus-visible')) stage.classList.add('idle');
+  }, 2200);
+}
+stage.addEventListener('mousemove', wake);
+stage.addEventListener('mouseleave', () => { if (!video.paused) stage.classList.add('idle'); });
+
+video.addEventListener('loadedmetadata', () => {
+  fitVideo();
+  if (isFinite(video.duration) && Math.abs(video.duration - T.dur) > .05) {
+    const full = T.b >= T.dur - .01;
+    T.dur = video.duration;
+    if (full) T.b = T.dur;
+  }
+  T.b = Math.min(T.b, T.dur); T.a = Math.min(T.a, Math.max(0, T.b - .5));
+  updateTrim();
+});
+video.addEventListener('play', syncPlay);
+video.addEventListener('pause', syncPlay);
+function syncPlay() {
+  $('#play').innerHTML = video.paused ? ICON.play : ICON.pause;
+  stage.classList.toggle('paused', video.paused);
+  wake();
+}
+function togglePlay() {
+  if (video.paused) {
+    if (video.currentTime < T.a || video.currentTime >= T.b - .05) video.currentTime = T.a;
+    video.play();
+  } else video.pause();
+}
+$('#play').onclick = togglePlay;
+video.onclick = togglePlay;
+video.ondblclick = () => toggleFs();
+function toggleFs() { document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen(); }
+$('#fs').onclick = toggleFs;
+
+const vol = $('#volume');
+function syncVol() { $('#mute').innerHTML = video.muted || video.volume === 0 ? ICON.mute : ICON.vol; vol.value = video.muted ? 0 : video.volume; setRangeFill(vol); }
+vol.oninput = () => { video.volume = +vol.value; video.muted = +vol.value === 0; syncVol(); };
+$('#mute').onclick = () => { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = .8; syncVol(); };
+syncVol(); syncPlay();
+
+const tl = $('#tl');
+const pct = t => (T.dur ? t / T.dur * 100 : 0) + '%';
+function timeAt(x) { const r = tl.getBoundingClientRect(); return Math.min(Math.max((x - r.left) / r.width, 0), 1) * T.dur; }
+function trimmed() { return T.dur && (T.a > .05 || T.b < T.dur - .05); }
+function updateTrim() {
+  $('#tl-a').style.left = pct(T.a);
+  $('#tl-b').style.left = pct(T.b);
+  for (const [id, v, lo, hi] of [['#tl-a', T.a, 0, T.b - .5], ['#tl-b', T.b, T.a + .5, T.dur]]) {
+    const h = $(id);
+    h.querySelector('.tl-tip').textContent = fmtDur(v, true);
+    h.setAttribute('aria-valuemin', Math.max(0, lo).toFixed(1));
+    h.setAttribute('aria-valuemax', Math.max(0, hi).toFixed(1));
+    h.setAttribute('aria-valuenow', v.toFixed(1));
+    h.setAttribute('aria-valuetext', fmtDur(v, true));
+  }
+  $('#tl-range').style.left = pct(T.a);
+  $('#tl-range').style.width = (T.dur ? (T.b - T.a) / T.dur * 100 : 0) + '%';
+  $('#trim-save').disabled = !trimmed();
+  $('#trim-reset').style.display = trimmed() ? '' : 'none';
+  $('#trim-info').innerHTML = trimmed() ? `<b>${fmtDur(T.a, true)}</b> – <b>${fmtDur(T.b, true)}</b> · ${(T.b - T.a).toFixed(1)}s` : '';
+  renderKills();
+}
+// An X on the timeline at each kill; clicking one plays from just before it.
+const KILL_LEAD = 2;
+function renderKills() {
+  tl.querySelectorAll('.tl-kill').forEach(el => el.remove());
+  const kills = (S.cur?.kills || []).filter(t => T.dur && t <= T.dur);
+  kills.forEach((t, i) => {
+    const el = document.createElement('div');
+    el.className = 'tl-kill';
+    el.style.left = pct(t);
+    el.dataset.t = t;
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    const label = kills.length > 1 ? `Kill ${i + 1} · ${fmtDur(t)}` : `Kill · ${fmtDur(t)}`;
+    el.setAttribute('aria-label', label + '. Play from just before it');
+    el.innerHTML = '<span class="tl-tip num"></span>';
+    el.firstChild.textContent = label;
+    tl.insertBefore(el, $('#tl-head'));
+  });
+}
+function playKill(t) {
+  video.currentTime = Math.max(trimmed() ? T.a : 0, t - KILL_LEAD);
+  video.play().catch(() => {});
+}
+tl.addEventListener('keydown', e => {
+  const k = e.target.closest('.tl-kill');
+  if (k && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); playKill(+k.dataset.t); }
+});
+// A kill going by during playback: its X pops and flashes its label, and the
+// picture glows faintly red.
+let lastT = 0;
+function killsPassed(from, to) {
+  if (to < from || to - from > .5) return; // a seek, not playback
+  for (const el of tl.querySelectorAll('.tl-kill')) {
+    const k = +el.dataset.t;
+    if (k > from && k <= to) {
+      el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit');
+      setTimeout(() => el.classList.remove('hit'), 1100);
+      video.classList.remove('kill'); void video.offsetWidth; video.classList.add('kill');
+    }
+  }
+}
+video.addEventListener('animationend', e => { if (e.animationName === 'kill-glow') video.classList.remove('kill'); });
+// Ambient light: sample the picture a few times a second.
+const ambient = $('#ambient'), actx = ambient.getContext('2d', { alpha: false });
+let ambientAt = 0;
+function sampleAmbient() {
+  if (!video.videoWidth) return;
+  try { actx.drawImage(video, 0, 0, 32, 18); ambient.classList.add('lit'); } catch {}
+}
+video.addEventListener('loadeddata', sampleAmbient);
+video.addEventListener('seeked', sampleAmbient);
+function frame() {
+  if ($('#theater').classList.contains('on') && T.dur) {
+    const t = video.currentTime;
+    if (!video.paused) {
+      killsPassed(lastT, t);
+      const now = performance.now();
+      if (now - ambientAt > 250) { ambientAt = now; sampleAmbient(); }
+    }
+    lastT = t;
+    if (!video.paused && !T.drag && trimmed() && t >= T.b) video.currentTime = T.a;
+    $('#tl-head').style.left = pct(t);
+    $('#tl-played').style.left = pct(T.a);
+    $('#tl-played').style.width = (Math.max(0, Math.min(t, T.b) - T.a) / T.dur * 100) + '%';
+    $('#time').innerHTML = `<b>${fmtDur(t)}</b> / ${fmtDur(T.dur)}`;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+tl.addEventListener('pointerdown', e => {
+  const k = e.target.closest('.tl-kill');
+  if (k) { e.preventDefault(); playKill(+k.dataset.t); return; }
+  const h = e.target.closest('.tl-handle');
+  T.drag = h ? h.id : 'seek';
+  if (h) h.classList.add('drag');
+  T.wasPlaying = !video.paused;
+  if (T.drag === 'seek') video.currentTime = timeAt(e.clientX); else video.pause();
+  tl.setPointerCapture(e.pointerId);
+});
+tl.addEventListener('pointermove', e => {
+  const t = timeAt(e.clientX);
+  $('#tl-hover').style.left = pct(t);
+  $('#tl-hover').textContent = fmtDur(t, true);
+  if (!T.drag) return;
+  if (T.drag === 'seek') video.currentTime = t;
+  else if (T.drag === 'tl-a') { T.a = Math.min(t, T.b - .5); video.currentTime = T.a; updateTrim(); }
+  else if (T.drag === 'tl-b') { T.b = Math.max(t, T.a + .5); video.currentTime = T.b; updateTrim(); }
+});
+tl.addEventListener('pointerup', () => {
+  if (T.drag && T.drag !== 'seek') { video.currentTime = T.a; if (T.wasPlaying) video.play(); }
+  document.querySelectorAll('.tl-handle.drag').forEach(h => h.classList.remove('drag'));
+  T.drag = null;
+});
+// Arrow keys nudge a focused trim handle by 0.1s (Shift: 1s), Home/End jump to the limits.
+for (const id of ['tl-a', 'tl-b']) {
+  $('#' + id).addEventListener('keydown', e => {
+    const step = e.shiftKey ? 1 : .1;
+    const d = { ArrowLeft: -step, ArrowDown: -step, ArrowRight: step, ArrowUp: step, Home: -1e9, End: 1e9 }[e.key];
+    if (d === undefined) return;
+    e.preventDefault(); e.stopPropagation();
+    if (id === 'tl-a') { T.a = Math.min(Math.max(0, T.a + d), T.b - .5); video.currentTime = T.a; }
+    else { T.b = Math.max(Math.min(T.dur, T.b + d), T.a + .5); video.currentTime = T.b; }
+    video.pause();
+    updateTrim();
+    wake();
+  });
+}
+$('#trim-reset').onclick = () => { T.a = 0; T.b = T.dur; updateTrim(); };
+$('#trim-save').onclick = async () => {
+  const btn = $('#trim-save'), label = btn.querySelector('span');
+  btn.disabled = true; label.textContent = 'Saving…';
+  try {
+    const n = await call('trim', { path: S.cur.path, start: T.a, end: T.b });
+    sfx('copied');
+    toast('Saved trimmed copy');
+    S.sig = ''; await refresh();
+    openClip(S.clips.find(c => c.path === n.path) || n);
+  } catch (e) { toast(e.message, true); }
+  label.textContent = 'Save Trimmed Copy';
+  updateTrim();
+};
+$('#back').onclick = closeTheater;
+$('#p-copy').onclick = () => copyClip(S.cur);
+$('#p-share').onclick = () => shareClip(S.cur);
+$('#p-reveal').onclick = () => call('reveal', { path: S.cur.path });
+$('#p-more').onclick = e => {
+  const r = e.currentTarget.getBoundingClientRect();
+  openMenu([
+    { label: 'Open in Default Player', icon: ICON.ext, run: () => call('open', { path: S.cur.path }) },
+    { label: 'Rename…', icon: ICON.edit, run: () => renameClip(S.cur) },
+    '-',
+    { label: 'Delete', icon: ICON.trash, danger: true, run: () => deleteClip(S.cur) },
+  ], r.right - 196, r.bottom + 4);
+};
+
+// ------------------------------------------------------------ keyboard
+document.addEventListener('keydown', e => {
+  if (hk.listening) return;
+  if (!$('#ob').hidden) {
+    if (e.key === 'Enter' && !e.target.matches('button')) $('#ob [data-ob]')?.click();
+    return;
+  }
+  if ($('#scrim').classList.contains('on')) { if (e.key === 'Escape') $('#scrim').classList.remove('on'); return; }
+  if ($('#drawer').classList.contains('on')) { if (e.key === 'Escape' && !e.target.matches('input')) closeSettings(); return; }
+  const typing = e.target.matches('input, select');
+  if (!$('#theater').classList.contains('on')) {
+    if (e.key === '/' && !typing) { e.preventDefault(); $('#q').focus(); }
+    if (e.key === 'Escape' && typing) { e.target.blur(); }
+    return;
+  }
+  if (typing) return;
+  wake();
+  const k = e.key.toLowerCase();
+  // A control reached with the keyboard handles its own Space/Enter (no surprise play/pause).
+  if ((k === ' ' || k === 'enter') && e.target.closest('button, [role=slider]') && e.target.matches(':focus-visible')) return;
+  if (k === ' ' || k === 'k') { e.preventDefault(); if (e.target.closest('button')) e.target.blur(); togglePlay(); }
+  else if (k === 'arrowleft' || k === 'j') video.currentTime = Math.max(0, video.currentTime - 5);
+  else if (k === 'arrowright' || k === 'l') video.currentTime = Math.min(T.dur, video.currentTime + 5);
+  else if (k === 'i') { T.a = Math.min(video.currentTime, T.b - .5); updateTrim(); }
+  else if (k === 'o') { T.b = Math.max(video.currentTime, T.a + .5); updateTrim(); }
+  else if (k === 'm') $('#mute').click();
+  else if (k === 'd' && !e.ctrlKey) shareClip(S.cur);
+  else if (k === 'c' && !e.ctrlKey) copyClip(S.cur);
+  else if (k === 'f') toggleFs();
+  else if (k === 'escape' && !document.fullscreenElement) closeTheater();
+  else if (k === 'delete') deleteClip(S.cur);
+});
+
+// ------------------------------------------------------------ settings
+const hk = { listening: false };
+function prettyHotkey(s) {
+  return String(s || '').split('+').filter(Boolean).map(p => {
+    const l = p.toLowerCase();
+    if (l === 'ctrl' || l === 'control') return 'Ctrl';
+    if (l === 'shift') return 'Shift';
+    if (l === 'alt' || l === 'option') return 'Alt';
+    if (l === 'super' || l === 'cmd' || l === 'win') return 'Win';
+    return p.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
+  });
+}
+const LENGTH = v => v >= 60 ? `${Math.floor(v / 60)}m ${v % 60 ? (v % 60) + 's' : ''}`.trim() : v + 's';
+const QUALITY = v => v <= 17 ? 'Very High' : v <= 21 ? 'High' : v <= 25 ? 'Balanced' : v <= 29 ? 'Smaller' : 'Smallest';
+const SECTIONS = () => [
+  { title: 'Capture', rows: [
+    { key: 'hotkey', label: 'Clip Hotkey', type: 'hotkey' },
+    { key: 'clip_seconds', label: 'Clip Length', type: 'range', min: 10, max: 300, step: 5, fmt: LENGTH },
+    { key: 'long_hotkey', label: 'Long Clip Hotkey', desc: 'For when it took a while. Backspace turns it off.', type: 'hotkey' },
+    { key: 'long_clip_seconds', label: 'Long Clip Length', type: 'range', min: 30, max: 600, step: 30, fmt: LENGTH, when: c => !!c.long_hotkey },
+    { key: 'clip_height', label: 'Clip Resolution', desc: 'Smaller clips, shrunk on your graphics card right after saving.', type: 'select', options: [[0, 'Native'], [1440, '1440p'], [1080, '1080p'], [720, '720p']] },
+    { key: 'fps', label: 'Frame Rate', type: 'select', options: [30, 60, 120, 144, 165, 240].map(v => [v, v + ' fps']) },
+    { key: 'quality', label: 'Quality', type: 'range', min: 14, max: 34, step: 1, invert: true, fmt: QUALITY },
+    { key: 'encoder', label: 'Encoder', desc: 'Auto picks your graphics card.', type: 'select', options: [
+      ['auto', 'Auto'], ['h264_nvenc', 'NVIDIA H.264'], ['hevc_nvenc', 'NVIDIA HEVC'], ['av1_nvenc', 'NVIDIA AV1'],
+      ['h264_amf', 'AMD H.264'], ['hevc_amf', 'AMD HEVC'], ['h264_qsv', 'Intel H.264'], ['hevc_qsv', 'Intel HEVC'], ['libx264', 'CPU x264 (slow)']] },
+    { key: 'follow_game', label: 'Follow the Game', desc: 'Records whichever monitor your game is on.', type: 'toggle' },
+    { key: 'monitor', label: 'Monitor', desc: '0 is your main display.', type: 'number', min: 0, max: 8 },
+    { key: 'draw_mouse', label: 'Show Cursor', type: 'toggle' },
+  ]},
+  { title: 'Audio', rows: [
+    { key: 'game_audio', label: 'Game Audio', type: 'toggle' },
+    { key: 'game_audio_only', label: 'Only the Game', desc: 'Leaves Discord, music and notifications out while a game is running.', type: 'toggle', when: c => c.game_audio },
+    { key: 'game_volume', label: 'Game Volume', type: 'range', min: 0, max: 2, step: .05, fmt: v => Math.round(v * 100) + '%', when: c => c.game_audio },
+    { key: 'microphone', label: 'Microphone', type: 'toggle' },
+    { key: 'microphone_device', label: 'Mic Device', type: 'select', options: [['default', 'Windows Default'], ...S.mics.map(m => [m, m])], when: c => c.microphone },
+    { key: 'microphone_volume', label: 'Mic Volume', type: 'range', min: 0, max: 2, step: .05, fmt: v => Math.round(v * 100) + '%', when: c => c.microphone },
+    { key: '__listen', label: 'Hear My Mic', desc: 'Hear yourself live. Use headphones.', type: 'listen' },
+    { key: 'separate_audio_tracks', label: 'Separate Tracks', desc: 'Also keep game and mic on their own tracks.', type: 'toggle', when: c => c.microphone && c.game_audio },
+    { key: 'audio_offset_ms', label: 'Audio Offset', desc: 'Use if audio is out of sync.', type: 'range', min: -500, max: 500, step: 10, fmt: v => (v > 0 ? '+' : '') + v + ' ms' },
+  ]},
+  { title: 'Auto Clips', rows: [
+    { key: 'auto_clip', label: 'Clip My Kills', desc: 'Rainbow Six Siege. Saves the round by itself when you get enough kills in it.', type: 'toggle' },
+    { key: 'auto_clip_min_kills', label: 'Clip a Round With', type: 'select', options: [[1, 'Every Kill'], [2, '2+ Kills'], [3, '3+ Kills'], [4, '4+ Kills'], [5, 'An Ace']], when: c => c.auto_clip },
+    { key: 'auto_clip_before', label: 'Before First Kill', type: 'range', min: 3, max: 30, step: 1, fmt: v => v + 's', when: c => c.auto_clip },
+    { key: 'auto_clip_after', label: 'After Last Kill', type: 'range', min: 1, max: 10, step: 1, fmt: v => v + 's', when: c => c.auto_clip },
+  ]},
+  { title: 'Clips', rows: [
+    { key: 'output_dir', label: 'Save Clips To', type: 'text' },
+    { key: 'folder_per_game', label: 'Folder per Game', type: 'toggle' },
+    { key: 'storage_limit_gb', label: 'Storage Limit', desc: 'Oldest clips go to the Recycle Bin past this.', type: 'select', options: [[0, 'No Limit'], ...[10, 25, 50, 100, 250, 500].map(v => [v, v + ' GB'])] },
+    { key: 'notification', label: 'Pop-up When Saved', type: 'toggle' },
+    { key: 'sound', label: 'Sounds', desc: 'A soft chime when you clip, a click for kills.', type: 'toggle' },
+    { key: 'sound_volume', label: 'Sound Volume', type: 'range', min: 0, max: 1, step: .05, fmt: v => Math.round(v * 100) + '%', when: c => c.sound },
+  ]},
+  { title: 'System', rows: [
+    { key: '__autostart', label: 'Start with Windows', type: 'toggle' },
+    { key: '__welcome', label: 'Welcome Tour', type: 'action', button: 'Show' },
+  ]},
+];
+
+// Programmatic focus only shows a ring if you're using the keyboard.
+let lastInputKeyboard = false;
+addEventListener('keydown', () => { lastInputKeyboard = true; }, true);
+addEventListener('pointerdown', () => { lastInputKeyboard = false; }, true);
+function settingsOpen() { return $('#drawer').classList.contains('on'); }
+function setTopbar(y) {
+  const tb = $('.toolbar');
+  tb.classList.toggle('scrolled', y > 4);
+  tb.classList.toggle('titled', y > 48); // once the large title has gone under the bar
+}
+function openSettings() {
+  if (settingsOpen()) return;
+  $('#drawer').classList.add('on');
+  document.body.classList.add('in-settings');
+  $('#open-settings').classList.add('on');
+  $('#scroller').inert = true;
+  $('#tb-title').textContent = 'Settings';
+  setTopbar(0);
+  moveThumb();
+  loadSettings();
+}
+/** Back to the clips. False if there were unsaved changes and you chose to keep them. */
+function closeSettings(refocus = true) {
+  if (!settingsOpen()) return true;
+  if (dirty() && !confirm('Discard unsaved changes?')) return false;
+  if (S.listening) { S.listening = false; syncListening().catch(() => {}); }
+  $('#drawer').classList.remove('on');
+  document.body.classList.remove('in-settings');
+  $('#open-settings').classList.remove('on');
+  $('#scroller').inert = false;
+  $('#tb-title').textContent = viewTitle();
+  setTopbar($('#scroller').scrollTop);
+  moveThumb();
+  easeIn($('#scroller .content'));
+  if (refocus) $('#open-settings').focus({ preventScroll: true, focusVisible: lastInputKeyboard });
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  return true;
+}
+$('#open-settings').onclick = openSettings;
+$('#close-settings').onclick = closeSettings;
+$('#drawer-scrim').onclick = closeSettings;
+
+async function loadSettings() {
+  try {
+    const r = await call('settings');
+    S.mics = r.mics; S.hdr = !!r.hdr; S.saved = { ...r.config, __autostart: r.autostart }; S.cfg = { ...S.saved };
+    renderSettings(r.error);
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderSettings(error) {
+  const c = S.cfg;
+  const body = $('#settings');
+  const scroll = body.scrollTop;
+  // Re-rendering replaces the controls: remember which one had focus and restore it.
+  const act = document.activeElement;
+  const focusKey = act && body.contains(act) ? (act.dataset.k ? `[data-k="${act.dataset.k}"]` : act.id ? '#' + act.id : null) : null;
+  const focusVisible = act && act.matches(':focus-visible');
+  body.innerHTML = '<h1 class="pg-title">Settings</h1>' + (error ? `<div class="banner">Your settings file has an error (${esc(error)}). Saving here fixes it.</div>` : '') +
+    (S.hdr ? `<div class="banner">Windows HDR is on for this screen, so clips can look washed out. Turn HDR off in Display Settings while you play.</div>` : '') +
+    SECTIONS().map(sec => `
+    <div class="sec"><h3>${sec.title}</h3><div class="group">${sec.rows.map(row => {
+      const v = c[row.key];
+      let ctl = '';
+      const lab = `aria-labelledby="lbl-${row.key}"`;
+      if (row.type === 'toggle') ctl = `<button class="switch${v ? ' on' : ''}" role="switch" aria-checked="${!!v}" ${lab} data-k="${row.key}"></button>`;
+      else if (row.type === 'range') ctl = `<input type="range" ${lab} data-k="${row.key}" min="${row.min}" max="${row.max}" step="${row.step}" value="${v}"${row.invert ? ' style="direction:rtl"' : ''}><span class="val">${esc(row.fmt(v))}</span>`;
+      else if (row.type === 'select') ctl = `<select class="select" ${lab} data-k="${row.key}">${row.options.map(([ov, ol]) => `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`).join('')}</select>`;
+      else if (row.type === 'number') ctl = `<input class="text num-in" type="number" ${lab} data-k="${row.key}" min="${row.min}" max="${row.max}" value="${v}">`;
+      else if (row.type === 'text') ctl = `<input class="text" ${lab} data-k="${row.key}" value="${esc(v)}" spellcheck="false">`;
+      else if (row.type === 'listen') ctl = `<div class="meter${S.listening ? '' : ' idle'}" aria-hidden="true"><i id="mic-meter"></i></div><button class="switch${S.listening ? ' on' : ''}" role="switch" aria-checked="${S.listening}" ${lab} id="mic-listen"></button>`;
+      else if (row.type === 'action') ctl = `<button class="btn" ${lab} data-act="${row.key}">${row.button}</button>`;
+      else if (row.type === 'hotkey') ctl = `<button class="hotkey" id="hk-${row.key}" data-hk="${row.key}" ${lab} aria-description="Press to record a new shortcut">${v ? prettyHotkey(v).map(p => `<kbd>${esc(p)}</kbd>`).join('<span style="color:var(--label-3)">+</span>') : '<span style="color:var(--label-3)">Off</span>'}</button>`;
+      const off = row.when && !row.when(c);
+      return `<div class="row${off ? ' disabled' : ''}"${off ? ' inert' : ''} data-row="${row.key}"><div class="l"><b id="lbl-${row.key}">${row.label}</b>${row.desc ? `<span>${row.desc}</span>` : ''}</div><div class="c">${ctl}</div></div>`;
+    }).join('')}</div></div>`).join('');
+  body.scrollTop = scroll;
+  if (focusKey) body.querySelector(focusKey)?.focus({ focusVisible, preventScroll: true });
+
+  const fill = el => el.style.direction === 'rtl' ? el.style.setProperty('--p', ((el.max - el.value) / (el.max - el.min) * 100) + '%') : setRangeFill(el);
+  // Switches flip in place (no re-render) so the knob slides; dependent rows fade.
+  body.querySelectorAll('.switch[data-k]').forEach(el => el.onclick = () => {
+    const v = c[el.dataset.k] = !c[el.dataset.k];
+    el.classList.toggle('on', v); el.setAttribute('aria-checked', v);
+    syncRows(); syncSaveBar();
+  });
+  $('#mic-listen').onclick = () => setListening(!S.listening);
+  body.querySelectorAll('input[type=range]').forEach(el => {
+    fill(el);
+    el.oninput = () => {
+      const row = SECTIONS().flatMap(s => s.rows).find(r => r.key === el.dataset.k);
+      c[el.dataset.k] = +el.value;
+      el.nextElementSibling.textContent = row.fmt(+el.value);
+      fill(el);
+      syncSaveBar();
+      if (el.dataset.k === 'microphone_volume') syncListening();
+      if (el.dataset.k === 'sound_volume') {
+        // Preview at the new level once the slider settles.
+        clearTimeout(S.sfxPreview);
+        S.sfxPreview = setTimeout(() => call('sound', { name: 'saved', volume: +el.value, preview: true }).catch(() => {}), 140);
+      }
+    };
+  });
+  body.querySelectorAll('select').forEach(el => el.onchange = () => {
+    c[el.dataset.k] = typeof c[el.dataset.k] === 'number' ? +el.value : el.value;
+    syncSaveBar();
+    if (el.dataset.k === 'microphone_device') syncListening();
+  });
+  body.querySelectorAll('input.text').forEach(el => el.oninput = () => { c[el.dataset.k] = el.type === 'number' ? +el.value : el.value; syncSaveBar(); });
+  body.querySelectorAll('[data-hk]').forEach(el => el.onclick = () => listenHotkey(el.dataset.hk));
+  body.querySelector('[data-act="__welcome"]').onclick = () => { if (closeSettings(false)) showOnboarding(null, true); };
+  syncSaveBar();
+}
+// ---- Hear my mic: the backend plays the mic to your output and sends levels.
+async function setListening(on) {
+  S.listening = on;
+  paintListening();
+  try { await syncListening(); }
+  catch (e) { S.listening = false; paintListening(); toast(e.message, true); }
+}
+function paintListening() {
+  const b = $('#mic-listen');
+  if (!b) return;
+  b.classList.toggle('on', S.listening); b.setAttribute('aria-checked', S.listening);
+  b.previousElementSibling.classList.toggle('idle', !S.listening);
+}
+/** Rows that depend on another setting (Mic Volume on Microphone, ...) follow it. */
+function syncRows() {
+  for (const row of SECTIONS().flatMap(s => s.rows)) {
+    if (!row.when) continue;
+    const el = $(`#settings [data-row="${row.key}"]`);
+    if (!el) continue;
+    const off = !row.when(S.cfg);
+    el.classList.toggle('disabled', off); el.inert = off;
+  }
+}
+function syncListening() {
+  if (!S.cfg) return Promise.resolve();
+  return call('micMonitor', { on: !!S.listening, device: S.cfg.microphone_device, volume: S.cfg.microphone_volume });
+}
+let meterLevel = 0;
+function onMicLevel(v) {
+  // Perceptual-ish scale with a quick rise and a gentle fall, like a VU meter.
+  const target = Math.min(1, Math.sqrt(v));
+  meterLevel = target > meterLevel ? target : meterLevel * .82 + target * .18;
+  const el = document.getElementById('mic-meter');
+  if (el) el.style.width = (meterLevel * 100).toFixed(1) + '%';
+}
+
+function dirty() { return S.cfg && JSON.stringify(S.cfg) !== JSON.stringify(S.saved); }
+function syncSaveBar() { $('#savebar').classList.toggle('on', !!dirty()); }
+
+function listenHotkey(key) {
+  const el = $('#hk-' + key);
+  hk.listening = true;
+  el.classList.add('listening');
+  el.textContent = 'Press a shortcut…';
+  const onKey = e => {
+    e.preventDefault();
+    if (e.key === 'Escape') return done();
+    if (key === 'long_hotkey' && (e.key === 'Backspace' || e.key === 'Delete')) { S.cfg[key] = ''; return done(); }
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    const parts = [];
+    if (e.ctrlKey) parts.push('ctrl');
+    if (e.altKey) parts.push('alt');
+    if (e.shiftKey) parts.push('shift');
+    if (e.metaKey) parts.push('super');
+    parts.push(e.code);
+    S.cfg[key] = parts.join('+');
+    done();
+  };
+  const done = () => { hk.listening = false; document.removeEventListener('keydown', onKey, true); renderSettings(); };
+  document.addEventListener('keydown', onKey, true);
+}
+
+$('#save').onclick = async () => {
+  const { __autostart, ...config } = S.cfg;
+  try {
+    await call('saveSettings', { config, autostart: __autostart });
+    S.saved = { ...S.cfg };
+    syncSaveBar();
+    toast('Settings saved');
+    S.sig = ''; refresh();
+  } catch (e) { toast(e.message, true); }
+};
+$('#discard').onclick = () => { S.cfg = { ...S.saved }; renderSettings(); };
+
+// ------------------------------------------------------------ boot
+$('#q').oninput = e => { if (!closeSettings(false)) return; S.q = e.target.value; renderGrid(); };
+$('#sort').onchange = e => { S.sort = e.target.value; renderGrid(); };
+$('#open-folder').onclick = () => call('openFolder');
+
+// ------------------------------------------------------------ onboarding (first run)
+const OB_MARK = `<svg class="ob-mark" viewBox="0 0 16 16" aria-hidden="true">
+  <rect class="ob-ring" x="7" y="7" width="2" height="2"/>
+  <g class="ob-pair"><path class="ob-in" fill="#efefef" d="M2 3h5v2H4v3H2z"/><path class="ob-out" fill="#efefef" d="M9 11h3V8h2v5H9z"/></g>
+  <rect class="ob-dot" x="7" y="7" width="2" height="2" fill="#ff453a"/></svg>`;
+const OB = { i: 0, choices: {}, cfg: null };
+const OB_CHOICES = [
+  { key: 'auto_clip', label: 'Clip My Kills', desc: 'Rainbow Six Siege. Saves the round when you get 2+ kills.' },
+  { key: 'sound', label: 'Sounds', desc: 'A soft chime when you clip.' },
+  { key: 'autostart', label: 'Start with Windows', desc: 'Rec waits in the tray, ready.' },
+];
+const OB_PAGES = [
+  () => `<div class="ob-page">${OB_MARK}
+    <h1 style="--d:1000ms">Welcome to Rec</h1>
+    <p style="--d:1100ms">Rec quietly keeps the last ${S.clipSeconds} seconds of your screen, so when something happens you can keep it.</p>
+    <button class="btn primary" style="--d:1200ms" data-ob="next">Get Started</button></div>`,
+  () => {
+    const keys = prettyHotkey(S.hotkey);
+    return `<div class="ob-page">
+    <div class="ob-visual"><div class="ob-keys">${keys.map(k => `<kbd class="ob-key">${esc(k)}</kbd>`).join('<span class="ob-plus">+</span>')}</div>
+      <div class="ob-saved"><i></i>Clip saved · last ${S.clipSeconds}s</div></div>
+    <h1 style="--d:80ms">Press ${esc(keys.join(' + '))} to clip</h1>
+    <p style="--d:160ms">Works in any game, no setup. The clip shows up here a moment later, named after the game.</p>
+    <button class="btn primary" style="--d:240ms" data-ob="next">Continue</button></div>`;
+  },
+  () => `<div class="ob-page">
+    <h1 style="margin-top:0">Make it yours</h1>
+    <p style="--d:80ms">You can change any of this later in Settings.</p>
+    <div class="group" style="--d:160ms">${OB_CHOICES.map(o => `<div class="row"><div class="l"><b id="ob-${o.key}">${o.label}</b><span>${o.desc}</span></div>
+      <div class="c"><button class="switch${OB.choices[o.key] ? ' on' : ''}" role="switch" aria-checked="${!!OB.choices[o.key]}" aria-labelledby="ob-${o.key}" data-obk="${o.key}"></button></div></div>`).join('')}</div>
+    <button class="btn primary" style="--d:240ms" data-ob="done">Start Using Rec</button></div>`,
+];
+function obInert(on) { for (const sel of ['#side', '.toolbar', '#scroller', '#drawer']) $(sel).inert = on; }
+async function showOnboarding(st, fade = false) {
+  try { st = st || await call('settings'); } catch { st = {}; }
+  OB.cfg = st.config || null;
+  OB.choices = { auto_clip: !!OB.cfg?.auto_clip, sound: OB.cfg ? !!OB.cfg.sound : true, autostart: !!st.autostart };
+  const ob = $('#ob');
+  ob.classList.remove('out'); ob.classList.toggle('fadein', fade); ob.hidden = false;
+  obInert(true);
+  obGo(0);
+}
+function obGo(n) {
+  const stage = $('#ob-stage'), old = stage.firstElementChild;
+  const show = () => {
+    OB.i = n;
+    stage.innerHTML = OB_PAGES[n]();
+    document.querySelectorAll('#ob-dots i').forEach((d, i) => d.classList.toggle('on', i === n));
+    $('#ob-skip').style.visibility = n < OB_PAGES.length - 1 ? '' : 'hidden';
+    stage.querySelector('[data-ob]').focus({ preventScroll: true, focusVisible: lastInputKeyboard });
+  };
+  if (old) { old.classList.add('leave'); setTimeout(show, 190); } else show();
+}
+async function finishOnboarding() {
+  const c = OB.choices;
+  try {
+    if (OB.cfg) await call('saveSettings', { config: { ...OB.cfg, auto_clip: c.auto_clip, sound: c.sound }, autostart: c.autostart });
+    await call('onboarded');
+  } catch (e) { toast(e.message, true); }
+  const ob = $('#ob');
+  ob.classList.add('out');
+  obInert(false);
+  setTimeout(() => { ob.hidden = true; ob.classList.remove('out'); $('#ob-stage').innerHTML = ''; }, 460);
+  S.sig = ''; refresh();
+}
+$('#ob').addEventListener('click', e => {
+  const b = e.target.closest('[data-ob], [data-obk]');
+  if (!b) return;
+  if (b.dataset.ob === 'next') obGo(OB.i + 1);
+  else if (b.dataset.ob === 'done') finishOnboarding();
+  else {
+    const v = OB.choices[b.dataset.obk] = !OB.choices[b.dataset.obk];
+    b.classList.toggle('on', v); b.setAttribute('aria-checked', v);
+  }
+});
+$('#ob-skip').onclick = () => { call('onboarded').catch(() => {}); OB.cfg = null; finishOnboarding(); };
+
+// ------------------------------------------------------------ window chrome
+function win(op) { call('win', { op }).catch(() => {}); }
+document.querySelectorAll('#winctl button').forEach(b => b.onclick = () => win(b.dataset.op));
+document.querySelectorAll('.rz').forEach(el => el.onmousedown = e => {
+  if (e.button === 0) { e.preventDefault(); win('resize-' + el.dataset.d); }
+});
+// Anything in the top bar that isn't a control moves the window; double-click maximizes.
+const NO_DRAG = 'button, input, select, textarea, a, label, [role=slider], .search, .status, .nav, .menu, .winctl, .rz, .modal';
+document.addEventListener('mousedown', e => {
+  if (e.button !== 0 || e.clientY > 52 || document.fullscreenElement) return;
+  if ($('#scrim').classList.contains('on') || e.target.closest(NO_DRAG)) return;
+  e.preventDefault();
+  win(e.detail === 2 ? 'max' : 'drag');
+});
+$('#scroller').addEventListener('scroll', e => setTopbar(e.target.scrollTop), { passive: true });
+$('#settings').addEventListener('scroll', e => setTopbar(e.target.scrollTop), { passive: true });
+document.addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault(); });
+
+(async () => {
+  await refresh();
+  renderAll();
+  // First run: the welcome tour is up before the window first appears.
+  if (location.hash === '#welcome') await showOnboarding();
+  else { try { const st = await call('settings'); if (st.onboarded === false) await showOnboarding(st); } catch {} }
+  requestAnimationFrame(() => requestAnimationFrame(() => call('ready').catch(() => {})));
+  if (location.hash === '#settings') openSettings();
+  setInterval(() => { if (!document.hidden && !$('#theater').classList.contains('on')) refresh(); }, 3000);
+  if (location.search.includes('selftest')) selftest();
+})();
+
+// Debug builds only (the backend ignores this otherwise): exercise every layer.
+async function selftest() {
+  const out = { clips: S.clips.length, games: [...new Set(S.clips.map(c => c.game))] };
+  try {
+    const t0 = Date.now();
+    while (S.clips.some(c => !c.thumb) && Date.now() - t0 < 25000) { await new Promise(r => setTimeout(r, 300)); }
+    out.thumbs = S.clips.filter(c => c.thumb).length;
+    const c = S.clips[0];
+    if (c) {
+      const r = await fetch(c.url, { headers: { Range: 'bytes=0-1023' } });
+      out.range = { status: r.status, contentRange: r.headers.get('content-range') };
+      const v = document.createElement('video');
+      v.muted = true; v.src = c.url;
+      out.videoPlayable = await new Promise(res => { v.onloadeddata = () => res(v.videoWidth + 'x' + v.videoHeight); v.onerror = () => res('error ' + v.error?.code); setTimeout(() => res('timeout'), 8000); });
+      out.cards = document.querySelectorAll('.card').length;
+      out.thumbsLoaded = document.querySelectorAll('.card img.ready').length;
+    }
+    const st = await call('settings');
+    out.settings = { hotkey: st.config.hotkey, mics: st.mics.length, autoClip: st.config.auto_clip };
+    // Settings, then back to a view: the clips must be visible and on top.
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const probe = () => {
+      const card = document.querySelector('#groups .card');
+      if (!card) return 'no card';
+      const r = card.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { onCard: !!hit?.closest('.card'), hit: hit ? (hit.id || String(hit.className) || hit.tagName) : null,
+        opacity: getComputedStyle($('#scroller .content')).opacity, display: getComputedStyle($('#scroller')).display,
+        settingsShown: getComputedStyle($('#drawer')).display, title: $('#h-title').textContent, rect: [r.left, r.top, r.width, r.height].map(Math.round) };
+    };
+    openSettings(); await sleep(700);
+    document.querySelector('#nav [data-view="all"]').click(); await sleep(900);
+    out.settingsToAll = probe();
+    openSettings(); await sleep(700);
+    document.querySelector('#nav [data-game]')?.click(); await sleep(900);
+    out.settingsToGame = probe();
+    setView(null, false);
+    // Hear my mic at volume 0 (silent): the stream must open and levels must arrive.
+    S.levelEvents = 0;
+    const t1 = Date.now();
+    await call('micMonitor', { on: true, device: 'default', volume: 0 });
+    out.micMonitorStartMs = Date.now() - t1;
+    await new Promise(r => setTimeout(r, 1500));
+    await call('micMonitor', { on: false });
+    out.micLevelEvents = S.levelEvents;
+    // Discord copy of the biggest clip (the backend skips the clipboard in selftest).
+    const big = [...S.clips].sort((a, b) => b.size - a.size)[0];
+    if (big) {
+      S.shareEvents = 0;
+      const t2 = Date.now();
+      sharing.set(big.path, { set() {} });
+      const r = await call('shareDiscord', { path: big.path });
+      sharing.delete(big.path);
+      out.share = { srcMB: +(big.size / 1e6).toFixed(1), outMB: +(r.size / 1e6).toFixed(2), reencoded: r.reencoded, ms: Date.now() - t2, progressEvents: S.shareEvents };
+      const t3 = Date.now();
+      await call('shareDiscord', { path: big.path });
+      out.share.cachedMs = Date.now() - t3;
+    }
+  } catch (e) { out.error = String(e); }
+  await call('selftestDone', out);
+}
+</script>
+</body>
+</html>
