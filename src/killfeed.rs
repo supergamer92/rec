@@ -200,13 +200,20 @@ pub fn is_round_win(text: &str) -> bool {
 
 /// The "+100" above "Kill" (a kill's score; spots, assists and bonuses are other
 /// numbers). Its plus sign often reads as "." or "*", and a stray mark can stick on.
+/// "-100" is a team kill's.
 pub fn is_kill_score(text: &str) -> bool {
     let t = text.trim();
-    if t.contains(char::is_alphabetic) {
+    if t.contains(char::is_alphabetic) || t.starts_with(['-', '\u{2212}', '\u{2013}']) {
         return false;
     }
     let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
     digits == "100" || (t.contains("+100") && digits.len() <= 4)
+}
+
+/// A team kill's "-100".
+fn is_team_kill_score(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with(['-', '\u{2212}', '\u{2013}']) && t.chars().filter(|c| c.is_ascii_digit()).collect::<String>() == "100"
 }
 
 /// One entry of the score feed as read in one look: where its "+100" line is, and
@@ -243,6 +250,10 @@ pub fn entries(look: &Look) -> Vec<Seen> {
             let short = w.is_some_and(|w| SHORT.contains(&w));
             let long = w.is_some_and(|w| w >= LONG);
             out.push(Seen { y, score: true, short, long, ..Default::default() });
+        } else if is_team_kill_score(&l.text) && !out.iter().any(|o| (o.y - y).abs() < 0.04) {
+            // A team kill's entry: never a kill, but it's what the marker and the
+            // kill-feed row at that moment were about.
+            out.push(Seen { y, other: true, ..Default::default() });
         }
     }
     for l in &look.lines {
@@ -258,11 +269,25 @@ pub fn entries(look: &Look) -> Vec<Seen> {
                 o.other |= other;
             }
             // A lone "Kill" stands for its entry; a lone other label is no kill entry.
-            None if word => out.push(Seen { y: at, word: true, ..Default::default() }),
+            None if word && whole_label(look, l) => out.push(Seen { y: at, word: true, ..Default::default() }),
             None => {}
         }
     }
     out
+}
+
+/// Is `l` a whole label, not the end of a longer one read in pieces? "Adrenal
+/// Surge Kill +10" can come out as "Ad" and "Kill," on one row: that "Kill" isn't
+/// a kill entry's. A label is alone on its row and, like every line in the feed,
+/// ends at the feed's right edge (where the numbers end).
+fn whole_label(look: &Look, l: &Line) -> bool {
+    let lh = (l.y1 - l.y0).max(4.0);
+    let same_row = |o: &Line| ((o.y0 + o.y1) - (l.y0 + l.y1)).abs() / 2.0 < 0.6 * lh;
+    if look.lines.iter().any(|o| !std::ptr::eq(o, l) && same_row(o)) {
+        return false;
+    }
+    let edge = look.lines.iter().filter(|o| o.text.contains(|c: char| c.is_ascii_digit())).map(|o| o.x1).fold(f32::MIN, f32::max);
+    edge == f32::MIN || l.x1 >= edge - 0.8 * lh
 }
 
 impl Entry {
@@ -351,6 +376,10 @@ impl Tracker {
         const KEEP: u32 = 4; // looks an unseen entry is remembered...
         const LIFE: f32 = 5.0; // ...or until it would have faded anyway
         const SETTLE: f32 = 0.5; // let an entry's label be read before judging it
+        // What an entry says is read in its first moments. Later, entries move up as
+        // new ones come in and the reader can pair a look with the wrong one, so what
+        // it reads then doesn't change what an entry is.
+        const EVIDENCE: f32 = 1.5;
         seen.sort_by(|a, b| a.y.total_cmp(&b.y));
         self.entries.sort_by(|a, b| a.y.total_cmp(&b.y));
         let mut used = vec![false; self.entries.len()];
@@ -365,6 +394,9 @@ impl Tracker {
                     let e = &mut self.entries[i];
                     e.y = s.y;
                     e.missed = 0;
+                    if t - e.born > EVIDENCE {
+                        continue;
+                    }
                     e.score |= s.score;
                     e.word |= s.word;
                     e.other |= s.other;
@@ -430,8 +462,11 @@ impl Tracker {
             // the measure; "Round Win" is twice as long and never does) and the kill
             // feed vouches for it.
             let read_other = e.other && !e.word;
-            let measured_other = e.long >= 2 && e.long > e.short;
-            if e.marker.is_none() && !read_other && !measured_other {
+            // The measure is for labels that couldn't be read. A line under the label
+            // ("Covered by H.U.L.L Shield +5") can make a "Kill" measure long, so a
+            // "Kill" that was read stands.
+            let measured_other = !e.word && e.long >= 2 && e.long > e.short;
+            if e.marker.is_none() && !read_other {
                 if let Some(k) = self.markers.iter().position(|&m| m >= e.born - 2.5 && m <= e.born + 0.5) {
                     e.marker = Some(self.markers.remove(k));
                 }
@@ -443,15 +478,22 @@ impl Tracker {
             }
             let label = e.word || (e.short >= 2 && e.short > e.long);
             let signs = e.score as u32 + label as u32 + e.marker.is_some() as u32 + e.row.is_some() as u32;
-            if signs >= 2 && !read_other && (!measured_other || (e.row.is_some() && e.short >= 2)) {
+            // Measured long and not read: "+100 Round Win" with a teammate's last kill
+            // in the kill feed looks like this too, so it takes the feed row and
+            // your own marker (or the label measuring "Kill"-sized now and then).
+            if signs >= 2 && !read_other && (!measured_other || (e.row.is_some() && (e.short >= 2 || e.marker.is_some()))) {
                 e.counted = true;
                 kills.push((e.marker.or(e.row).unwrap_or(e.born), e.describe()));
             }
         }
-        // The score feed missed it entirely: the marker and your kill-feed row agree.
+        // The score feed missed it entirely: the marker and a kill-feed row agree. Only
+        // then: a row can be a teammate's kill, so when the feed has an entry around
+        // that marker, it's that entry's (a teammate's row a second before yours
+        // would otherwise make your kill count twice).
         while let Some(ri) = self.rows.iter().position(|&r| t - r >= 2.0) {
             let r = self.rows.remove(ri);
-            if let Some(mi) = self.markers.iter().position(|&m| (m - r).abs() <= 1.5) {
+            let feed_has_it = |m: f32| self.entries.iter().any(|e| e.fresh && e.born >= m - 1.0 && e.born <= m + 2.5);
+            if let Some(mi) = self.markers.iter().position(|&m| (m - r).abs() <= 1.5 && !feed_has_it(m)) {
                 let m = self.markers.remove(mi);
                 kills.push((m, format!("{m:6.2}s marker + killfeed@{r:.1} => KILL")));
             }
@@ -631,6 +673,12 @@ mod tests {
         for t in ["Enemy Identified", "Head Shot +20", "Kill Assist", "Assist", "+100", "Killed", "Covered by X"] {
             assert!(!is_kill_line(t), "{t}");
         }
+        for t in ["+100", "*100", ".100", "100", "+100'"] {
+            assert!(is_kill_score(t), "{t}");
+        }
+        for t in ["-100", "\u{2212}100", "+10", "+120"] {
+            assert!(!is_kill_score(t), "{t}");
+        }
     }
 
     fn score(y: f32) -> Seen {
@@ -649,6 +697,12 @@ mod tests {
         let e = entries(&look(vec![l("Kill", 0.41)])); // only the label read
         assert_eq!(e.len(), 1);
         assert!(e[0].word && !e[0].score && (e[0].y - 0.35).abs() < 0.01);
+        // "Adrenal Surge Kill +10" read in pieces is no "Kill" label: one piece sits
+        // beside it, or it stops short of the edge where the numbers end.
+        let at = |t: &str, y: f32, x0: f32, x1: f32| Line { text: t.into(), x0, x1, y0: y * 100.0 - 3.0, y1: y * 100.0 + 3.0 };
+        assert!(entries(&look(vec![at("Ad", 0.5, 30.0, 40.0), at("Kill,", 0.5, 60.0, 70.0)])).is_empty());
+        assert!(entries(&look(vec![at("+5", 0.19, 70.0, 80.0), at("Kill,", 0.5, 55.0, 66.0)])).is_empty());
+        assert_eq!(entries(&look(vec![at("+5", 0.19, 70.0, 80.0), at("Kill", 0.5, 66.0, 79.0)])).len(), 1);
     }
 
     #[test]
@@ -731,6 +785,70 @@ mod tests {
         }
         // The older one is read again up top: it was already counted, not new.
         assert!(t.feed(3.0, vec![full(0.19)]).is_empty());
+    }
+
+    #[test]
+    fn a_teammates_row_doesnt_make_your_kill_count_twice() {
+        // A teammate's kill (row at 23.75), then yours a second later: your marker,
+        // your row and your "+100 Kill" entry. One kill.
+        let mut t = Tracker::default();
+        let mut kills = Vec::new();
+        t.row(23.75);
+        for k in 0..20 {
+            let at = 24.0 + k as f32 * 0.25;
+            if at == 25.25 {
+                t.marker(25.1);
+                t.row(25.25);
+            }
+            let seen = if at >= 25.5 { vec![full(0.35)] } else { vec![] };
+            kills.extend(t.feed(at, seen));
+        }
+        assert_eq!(kills, vec![25.1]);
+    }
+
+    #[test]
+    fn a_team_kill_is_no_kill_even_with_its_marker_and_row() {
+        let l = |t: &str, y: f32| Line { text: t.into(), x0: 50.0, x1: 80.0, y0: y * 100.0 - 3.0, y1: y * 100.0 + 3.0 };
+        let look = Look { lines: vec![l("-100", 0.35), l("Team Kill", 0.41)], ink: vec![0; 100 * 100], w: 100, h: 100 };
+        let seen = entries(&look);
+        assert_eq!(seen.len(), 1);
+        let mut t = Tracker::default();
+        let mut kills = Vec::new();
+        t.marker(10.4);
+        t.row(9.6);
+        for k in 0..16 {
+            kills.extend(t.feed(10.75 + k as f32 * 0.25, seen.clone()));
+        }
+        assert!(kills.is_empty(), "{kills:?}");
+    }
+
+    #[test]
+    fn an_unread_label_measured_long_still_counts_with_your_marker_and_row() {
+        // "Kill" not read, a line under it making it measure long: your marker and
+        // a kill-feed row back it.
+        let mut t = Tracker::default();
+        let mut kills = Vec::new();
+        t.marker(12.8);
+        t.row(13.06);
+        let long = Seen { y: 0.35, score: true, long: true, ..Default::default() };
+        for k in 0..8 {
+            kills.extend(t.feed(13.56 + k as f32 * 0.25, vec![long]));
+        }
+        assert_eq!(kills, vec![12.8]);
+    }
+
+    #[test]
+    fn late_reads_dont_turn_an_entry_into_a_kill() {
+        // A "Kill" read with nothing else, then (once it would have settled) the
+        // reader pairs a later "+100" with it: still one sign, as it was.
+        let mut t = Tracker::default();
+        let word = Seen { y: 0.44, word: true, ..Default::default() };
+        assert!(t.feed(0.0, vec![word]).is_empty());
+        for k in 1..8 {
+            assert!(t.feed(k as f32 * 0.25, vec![]).is_empty());
+        }
+        assert!(t.feed(2.25, vec![score(0.36)]).is_empty());
+        assert!(t.feed(2.5, vec![score(0.36)]).is_empty());
     }
 
     /// A 300x200 BGRA picture of wall, from a 720-high game.
@@ -834,8 +952,9 @@ pub fn simulate_file(ffmpeg: &std::path::Path, video: &std::path::Path, mut mark
     let k = (1440 / h).max(1) as i32;
     let (ow, oh) = (rw * k, rh * k);
     let vf = format!("fps={RATE},crop={rw}:{rh}:{x}:{y},scale={ow}:{oh}:flags=bicubic,format=bgra");
+    let phase = sim_phase();
     let mut child = crate::recorder::ffmpeg_cmd(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{phase}"), "-i"])
         .arg(video)
         .args(["-vf", &vf, "-f", "rawvideo", "-"])
         .stdout(Stdio::piped())
@@ -851,7 +970,7 @@ pub fn simulate_file(ffmpeg: &std::path::Path, video: &std::path::Path, mut mark
         let look = reader.look(&frame, ow as u32, oh as u32)?;
         spent += t0.elapsed();
         let seen = entries(&look);
-        let t = i as f32 / RATE as f32;
+        let t = phase + i as f32 / RATE as f32;
         while markers.first().is_some_and(|&m| m <= t) {
             tracker.marker(markers.remove(0));
         }
@@ -889,6 +1008,13 @@ pub fn simulate_file(ffmpeg: &std::path::Path, video: &std::path::Path, mut mark
     Ok(kills)
 }
 
+/// Debug: REC_SIM_PHASE=0.1 starts the replay's looks that far in, as live looks
+/// fall anywhere between a video's frames.
+#[cfg(debug_assertions)]
+fn sim_phase() -> f32 {
+    std::env::var("REC_SIM_PHASE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
+}
+
 /// Debug: new enemy kill-feed rows in a video, as times.
 #[cfg(debug_assertions)]
 fn read_feed_rows(ffmpeg: &std::path::Path, video: &std::path::Path, w: i32, h: i32, verbose: bool) -> Result<Vec<f32>> {
@@ -896,8 +1022,9 @@ fn read_feed_rows(ffmpeg: &std::path::Path, video: &std::path::Path, w: i32, h: 
     use std::process::Stdio;
     let (x, y, rw, rh) = feed_region(w, h);
     let vf = format!("fps={RATE},crop={rw}:{rh}:{x}:{y},format=bgra");
+    let phase = sim_phase();
     let mut child = crate::recorder::ffmpeg_cmd(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{phase}"), "-i"])
         .arg(video)
         .args(["-vf", &vf, "-f", "rawvideo", "-"])
         .stdout(Stdio::piped())
@@ -907,7 +1034,7 @@ fn read_feed_rows(ffmpeg: &std::path::Path, video: &std::path::Path, w: i32, h: 
     let (mut i, mut spent, mut all) = (0u32, std::time::Duration::ZERO, Vec::new());
     let mut rows = Rows::default();
     while out.read_exact(&mut frame).is_ok() {
-        let t = i as f32 / RATE as f32;
+        let t = phase + i as f32 / RATE as f32;
         let t0 = std::time::Instant::now();
         let ys = enemy_rows(&frame, rw as usize, rh as usize, h as f32, w as f32 / 2.0 + ROW_END * h as f32 - x as f32);
         let new = rows.look(&ys);

@@ -388,10 +388,21 @@ fn pull(src: Option<&Source>, st: &mut PullState, n: usize, out: &mut Vec<[f32; 
 /// game load), so the pipe is written from its own thread: this loop keeps time and
 /// never waits on ffmpeg. Before, a stalled write made it fall behind, throw away
 /// the sound that had piled up meanwhile and pad with silence: choppy audio.
+///
+/// Sound that doesn't fit while ffmpeg isn't reading (a stall longer than the ~5 s
+/// queue, like a slow capture start) goes in as silence once it reads again. It
+/// can't be dropped: every later sample would then sit earlier in the stream than
+/// it was heard, so the sound would run ahead of the picture, and ffmpeg would hold
+/// the picture back waiting for sound to catch up, writing every chunk that much
+/// late (seconds missing from the end of clips, kill markers early).
 pub fn run_feeder(mix: Mix, out: impl Write + Send + 'static, stop: Arc<AtomicBool>, video_start: Arc<Mutex<Option<Instant>>>) {
     // Up to ~5 s of audio waits for ffmpeg; beyond that ffmpeg is stuck and the
     // recorder's watchdog restarts it.
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(500);
+    feed(mix, out, stop, video_start, 500);
+}
+
+fn feed(mix: Mix, out: impl Write + Send + 'static, stop: Arc<AtomicBool>, video_start: Arc<Mutex<Option<Instant>>>, chunks: usize) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(chunks);
     let broken = Arc::new(AtomicBool::new(false));
     let writer_broken = broken.clone();
     std::thread::spawn(move || {
@@ -403,9 +414,27 @@ pub fn run_feeder(mix: Mix, out: impl Write + Send + 'static, stop: Arc<AtomicBo
         }
         writer_broken.store(true, Ordering::Relaxed); // ffmpeg went away
     });
-    run_clock(mix, &stop, &broken, &video_start, |bytes| match tx.try_send(bytes) {
-        Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => true,
-        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+    // Bytes of sound that didn't fit, owed as silence.
+    let mut owed = 0usize;
+    run_clock(mix, &stop, &broken, &video_start, |bytes| {
+        let bytes = if owed > 0 {
+            let mut b = vec![0u8; owed];
+            b.extend_from_slice(&bytes);
+            b
+        } else {
+            bytes
+        };
+        match tx.try_send(bytes) {
+            Ok(()) => {
+                owed = 0;
+                true
+            }
+            Err(std::sync::mpsc::TrySendError::Full(b)) => {
+                owed = b.len();
+                true
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+        }
     });
 }
 
@@ -599,5 +628,44 @@ mod tests {
         let body = &left[RATE as usize / 5..];
         let silent = body.iter().filter(|v| **v == 0.0).count();
         assert!(silent < RATE as usize / 100, "{silent} silent frames of {} (chopped)", body.len());
+    }
+
+    /// ffmpeg not reading for longer than the queue holds (a slow capture start)
+    /// mustn't shorten the stream: the sound it missed comes as silence, so the
+    /// stream stays as long as the time that passed.
+    #[test]
+    fn sound_ffmpeg_missed_still_takes_its_time_in_the_stream() {
+        struct LateStart {
+            data: Arc<Mutex<Vec<u8>>>,
+            started: bool,
+        }
+        impl Write for LateStart {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                if !self.started {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    self.started = true;
+                }
+                self.data.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let data = Arc::new(Mutex::new(Vec::new()));
+        let pipe = LateStart { data: data.clone(), started: false };
+        let mix = Mix { game: None, mic: None, game_volume: 1.0, mic_volume: 1.0, separate_tracks: false };
+        let feeder_stop = stop.clone();
+        let t0 = Instant::now();
+        // A queue of ~0.3 s, so the 1.5 s stall overflows it.
+        let feeder = std::thread::spawn(move || feed(mix, pipe, feeder_stop, Arc::default(), 30));
+        std::thread::sleep(Duration::from_millis(3000));
+        stop.store(true, Ordering::Relaxed);
+        feeder.join().unwrap();
+        let ran = t0.elapsed().as_secs_f64();
+        std::thread::sleep(Duration::from_millis(300)); // let the writer finish
+        let got = data.lock().unwrap().len() as f64 / 8.0 / RATE as f64;
+        assert!((got - ran).abs() < 0.15, "{got:.2} s of sound for {ran:.2} s");
     }
 }
