@@ -200,7 +200,7 @@ fn native_chrome(window: &tao::window::Window) {
         DwmSetWindowAttribute(hwnd, attr as _, &v as *const u32 as *const _, 4);
     };
     set(20, 1); // DWMWA_USE_IMMERSIVE_DARK_MODE
-    set(33, 1); // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND
+    set(33, 2); // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND (Windows 11 rounded corners)
     set(34, 0x001d1b1b); // DWMWA_BORDER_COLOR  #1b1b1d (COLORREF is 0x00BBGGRR)
     set(35, 0x000e0c0c); // DWMWA_CAPTION_COLOR #0c0c0e, same as the toolbar
     set(36, 0x00cfcbcb); // DWMWA_TEXT_COLOR    #cbcbcf
