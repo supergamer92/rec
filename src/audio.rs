@@ -18,6 +18,19 @@ use std::time::{Duration, Instant};
 pub const RATE: u32 = 48_000;
 /// How much audio each source buffers before playing (absorbs callback jitter).
 const LATENCY_FRAMES: usize = RATE as usize * 80 / 1000;
+/// How far ahead of the picture the sound is timestamped going into ffmpeg; the
+/// recorder takes it back off just before each chunk is written (`setts`), so
+/// clips stay in sync.
+///
+/// Why: ffmpeg keeps its inputs in step by timestamp. When the sound's timestamps
+/// trail the picture's by more than ~0.1 s, it stops reading the screen capture
+/// until the sound catches up, and Windows.Graphics.Capture drops what it captured
+/// meanwhile: 5-10 distinct frames a second for the rest of the session, while
+/// the file still says 60 fps. The first frame's time is only an estimate (off by
+/// a few hundred ms at times), so a sound stream lined up "exactly" ended up behind
+/// often enough. Ahead instead, the sound is what waits, and it waits harmlessly
+/// in the pipe.
+pub const LEAD: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub enum Kind {
@@ -401,46 +414,85 @@ pub fn run_feeder(mix: Mix, out: impl Write + Send + 'static, stop: Arc<AtomicBo
     feed(mix, out, stop, video_start, 500);
 }
 
+/// What the writer thread puts in the pipe: sound, or that many bytes of silence
+/// (written in small pieces, so a long stall doesn't cost its length in memory).
+enum Piece {
+    Sound(Vec<u8>),
+    Silence(usize),
+}
+
 fn feed(mix: Mix, out: impl Write + Send + 'static, stop: Arc<AtomicBool>, video_start: Arc<Mutex<Option<Instant>>>, chunks: usize) {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(chunks);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Piece>(chunks);
     let broken = Arc::new(AtomicBool::new(false));
     let writer_broken = broken.clone();
     std::thread::spawn(move || {
         let mut out = out;
-        for chunk in rx {
-            if out.write_all(&chunk).is_err() {
-                break;
+        let zeros = vec![0u8; 64 * 1024];
+        'pieces: for piece in rx {
+            match piece {
+                Piece::Sound(b) => {
+                    if out.write_all(&b).is_err() {
+                        break;
+                    }
+                }
+                Piece::Silence(mut n) => {
+                    while n > 0 {
+                        let k = n.min(zeros.len());
+                        if out.write_all(&zeros[..k]).is_err() {
+                            break 'pieces;
+                        }
+                        n -= k;
+                    }
+                }
             }
         }
         writer_broken.store(true, Ordering::Relaxed); // ffmpeg went away
     });
     // Bytes of sound that didn't fit, owed as silence.
-    let mut owed = 0usize;
-    run_clock(mix, &stop, &broken, &video_start, |bytes| {
-        let bytes = if owed > 0 {
-            let mut b = vec![0u8; owed];
-            b.extend_from_slice(&bytes);
-            b
-        } else {
-            bytes
-        };
-        match tx.try_send(bytes) {
-            Ok(()) => {
-                owed = 0;
-                true
+    let owed = std::cell::Cell::new(0usize);
+    let send = |bytes: Vec<u8>| {
+        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+        if owed.get() > 0 {
+            match tx.try_send(Piece::Silence(owed.get())) {
+                Ok(()) => owed.set(0),
+                Err(Full(_)) => {
+                    owed.set(owed.get() + bytes.len());
+                    return true;
+                }
+                Err(Disconnected(_)) => return false,
             }
-            Err(std::sync::mpsc::TrySendError::Full(b)) => {
-                owed = b.len();
-                true
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
         }
-    });
+        match tx.try_send(Piece::Sound(bytes)) {
+            Ok(()) => true,
+            Err(Full(Piece::Sound(b))) => {
+                owed.set(owed.get() + b.len());
+                true
+            }
+            Err(Full(_)) => true,
+            Err(Disconnected(_)) => false,
+        }
+    };
+    // Lining up drops sound from the start; what's still owed goes first (a long
+    // wait for the first frame would otherwise drop that much real sound later).
+    let cancel = |want: usize| {
+        let c = want.min(owed.get());
+        owed.set(owed.get() - c);
+        c
+    };
+    run_clock(mix, &stop, &broken, &video_start, send, cancel);
 }
 
 /// Produces the mixed audio in real time, handing each ~10 ms chunk to `send`
 /// (false = stop).
-fn run_clock(mix: Mix, stop: &AtomicBool, broken: &AtomicBool, video_start: &Mutex<Option<Instant>>, mut send: impl FnMut(Vec<u8>) -> bool) {
+/// `cancel(bytes)` takes back up to that much not yet sent, returning how much.
+fn run_clock(
+    mix: Mix,
+    stop: &AtomicBool,
+    broken: &AtomicBool,
+    video_start: &Mutex<Option<Instant>>,
+    mut send: impl FnMut(Vec<u8>) -> bool,
+    mut cancel: impl FnMut(usize) -> usize,
+) {
     for s in [&mix.game, &mix.mic].into_iter().flatten() {
         s.queue.lock().unwrap().clear();
     }
@@ -450,7 +502,8 @@ fn run_clock(mix: Mix, stop: &AtomicBool, broken: &AtomicBool, video_start: &Mut
     let (mut gs, mut ms) = (PullState::default(), PullState::default());
     let (mut g, mut m) = (Vec::new(), Vec::new());
     let mut bytes: Vec<u8> = Vec::new();
-    let mut aligned = false;
+    // The first frame's time the stream is lined up to, once known.
+    let mut aligned: Option<Instant> = None;
     // Frames still to drop (sound behind the picture) to bring it into line.
     let mut skip: u64 = 0;
 
@@ -467,9 +520,23 @@ fn run_clock(mix: Mix, stop: &AtomicBool, broken: &AtomicBool, video_start: &Mut
 
         bytes.clear();
         let mut put = |x: f32| bytes.extend_from_slice(&x.clamp(-1.0, 1.0).to_le_bytes());
-        if !aligned {
-            if let Some(v0) = *video_start.lock().unwrap() {
-                aligned = true;
+        let v0_now = *video_start.lock().unwrap();
+        if let (Some(used), Some(v0)) = (aligned, v0_now) {
+            // A better estimate came in (the first frame was earlier than thought):
+            // the sound is that much short, so pad it.
+            if v0 + Duration::from_millis(10) < used {
+                let pad = ((used - v0).as_secs_f64() * RATE as f64) as u64;
+                let drop = pad.min(skip);
+                skip -= drop;
+                for _ in 0..(pad - drop) as usize * if six { 6 } else { 2 } {
+                    put(0.0);
+                }
+                aligned = Some(v0);
+            }
+        }
+        if aligned.is_none() {
+            if let Some(v0) = v0_now {
+                aligned = Some(v0);
                 // When the first frame taken now was heard: as far back as was queued
                 // (the usual buffering if nothing's playing).
                 let depth = gd.or(md).unwrap_or(LATENCY_FRAMES);
@@ -480,10 +547,13 @@ fn run_clock(mix: Mix, stop: &AtomicBool, broken: &AtomicBool, video_start: &Mut
                 } else {
                     -((v0 - heard).as_secs_f64() * RATE as f64)
                 } as i64;
-                let shift = written as i64 - want;
-                crate::log!("audio: lined up with the picture ({:+.0} ms)", -shift as f64 * 1000.0 / RATE as f64);
+                let lead = (LEAD.as_secs_f64() * RATE as f64) as i64;
+                let shift = written as i64 - want - lead;
+                crate::log!("audio: lined up with the picture ({:+.0} ms)", -(shift + lead) as f64 * 1000.0 / RATE as f64);
                 if shift > 0 {
-                    skip = shift as u64;
+                    let frame_bytes = if six { 24 } else { 8 };
+                    let cancelled = cancel(shift as usize * frame_bytes) / frame_bytes;
+                    skip = shift as u64 - cancelled as u64;
                 } else {
                     for _ in 0..(-shift) as usize * if six { 6 } else { 2 } {
                         put(0.0);
@@ -582,7 +652,8 @@ mod tests {
         let bytes = data.lock().unwrap();
         let left: Vec<f32> = bytes.chunks_exact(8).map(|f| f32::from_le_bytes(f[..4].try_into().unwrap())).collect();
         let at = left.iter().position(|v| *v > 0.5).expect("click missing") as f64 / RATE as f64;
-        let want = (click_at - first_frame).as_secs_f64();
+        // LEAD ahead going in; the recorder's setts takes it off again.
+        let want = (click_at - first_frame).as_secs_f64() + LEAD.as_secs_f64();
         assert!((at - want).abs() < 0.02, "click at {at:.3}s in the stream, should be {want:.3}s");
     }
 

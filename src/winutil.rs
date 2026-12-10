@@ -18,6 +18,17 @@ fn wide(s: &str) -> Vec<u16> {
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = crate::config::APP_NAME;
 
+/// How long since the last keyboard or mouse input, in ms (0 if Windows won't say).
+pub fn ms_since_input() -> u32 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut li) } == 0 {
+        return 0;
+    }
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+    now.wrapping_sub(li.dwTime)
+}
+
 pub fn autostart_enabled() -> bool {
     unsafe {
         RegGetValueW(

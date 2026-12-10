@@ -153,9 +153,6 @@ fn build_args(cfg: &Config, encoder: &str, output: u32, audio_channels: Option<u
     }
     a.extend(["-f", "lavfi", "-i", &input].map(String::from));
     if let Some(ch) = audio_channels {
-        if cfg.audio_offset_ms != 0 {
-            a.extend(["-itsoffset".into(), format!("{}ms", cfg.audio_offset_ms)]);
-        }
         a.extend(["-thread_queue_size", "4096", "-f", "f32le", "-ar"].map(String::from));
         a.extend([audio::RATE.to_string(), "-ac".into(), ch.to_string(), "-i".into(), "pipe:0".into()]);
     }
@@ -183,6 +180,14 @@ fn build_args(cfg: &Config, encoder: &str, output: u32, audio_channels: Option<u
         Some(_) => a.extend(["-map", "1:a", "-c:a", "aac", "-b:a", "192k"].map(String::from)),
         None => {}
     }
+    if audio_channels.is_some() {
+        // The sound comes in audio::LEAD ahead (so ffmpeg never holds the capture back
+        // waiting for it); take that off, plus the user's offset, as each packet is
+        // written. A bitstream filter runs after ffmpeg's input pacing, so this shift
+        // can't make the sound look late to it the way -itsoffset would.
+        let shift = audio::LEAD.as_secs_f64() - cfg.audio_offset_ms as f64 / 1000.0;
+        a.extend(["-bsf:a".into(), format!("setts=ts=TS-{shift:.4}/TB")]);
+    }
     a.extend(["-f", "segment", "-segment_format", "mpegts", "-segment_time"].map(String::from));
     a.push(cfg.segment_seconds.to_string());
     a.extend(["-segment_start_number".into(), start_number.to_string()]);
@@ -196,6 +201,8 @@ enum Restart {
     Idle,
     /// Move the recording to this monitor.
     Switch(u32),
+    /// The screen hasn't changed in a long while (see the watchdog).
+    Still,
 }
 
 /// Decides when the recording should move to a game's monitor. A game has to hold
@@ -337,17 +344,24 @@ pub fn supervise(
         // When the first frame was captured: from the first frame count ffmpeg
         // reports, minus the frames still inside the encoder (measured 3-4 at 60 fps
         // with these settings). Sound is lined up to it (see audio::run_feeder).
+        // Each report arrives a little late (up to the report interval), so for a few
+        // seconds the earliest estimate wins; the feeder pads the sound if it moves.
         let video_start: Arc<std::sync::Mutex<Option<Instant>>> = Arc::default();
         if let Some(stdout) = child.stdout.take() {
             let (vs, fps) = (video_start.clone(), cfg.fps.max(1) as f64);
             std::thread::spawn(move || {
+                let mut first: Option<Instant> = None;
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     let Some(n) = line.strip_prefix("frame=").and_then(|v| v.trim().parse::<f64>().ok()) else { continue };
-                    let mut v = vs.lock().unwrap();
-                    if v.is_none() && n >= 5.0 {
-                        *v = Instant::now().checked_sub(Duration::from_secs_f64((n + ENCODER_LAG_FRAMES) / fps));
+                    if n < 5.0 || first.is_some_and(|f| f.elapsed() > Duration::from_secs(4)) {
+                        continue; // Keep reading (and discarding), or ffmpeg would stall on a full pipe.
                     }
-                    // Keep reading (and discarding), or ffmpeg would stall on a full pipe.
+                    first.get_or_insert_with(Instant::now);
+                    let Some(est) = Instant::now().checked_sub(Duration::from_secs_f64((n + ENCODER_LAG_FRAMES) / fps)) else { continue };
+                    let mut v = vs.lock().unwrap();
+                    if v.is_none_or(|cur| est < cur) {
+                        *v = Some(est);
+                    }
                 }
             });
         }
@@ -360,6 +374,8 @@ pub fn supervise(
         let mut last_tick = Instant::now();
         let mut newest = None;
         let mut progress_at = Instant::now();
+        // When input first came after the last chunk (see the watchdog).
+        let mut woke: Option<Instant> = None;
         let reason = loop {
             if stop.load(Ordering::Relaxed) {
                 let _ = child.kill();
@@ -392,9 +408,34 @@ pub fn supervise(
                 if n != newest {
                     newest = n;
                     progress_at = Instant::now();
+                    woke = None;
                 }
-                let grace = if newest.is_some() { seg * 2 + Duration::from_secs(3) } else { Duration::from_secs(15) };
-                if progress_at.elapsed() > grace {
+                // This run's own chunks (`newest` starts at the previous run's last).
+                let made = newest.is_some_and(|n| n >= start_index);
+                let grace = if made { seg * 2 + Duration::from_secs(3) } else { Duration::from_secs(15) };
+                // Windows.Graphics.Capture only sends a frame when something on screen
+                // changes, so a still screen (you're away, or reading) makes no chunks
+                // either. That's not a broken capture: restarting for it threw away
+                // footage every ~13 s. So the clock only runs from the first keyboard or
+                // mouse input after the last chunk (a moving cursor alone makes frames):
+                // input and still nothing for that long means it really is stuck.
+                let wgc = WGC.get().copied().unwrap_or(false);
+                let since_input = Duration::from_millis(crate::winutil::ms_since_input() as u64);
+                if woke.is_none() && since_input < progress_at.elapsed() {
+                    woke = Instant::now().checked_sub(since_input);
+                }
+                let waited = if wgc { woke.map_or(Duration::ZERO, |w| w.elapsed()) } else { progress_at.elapsed() };
+                // A long still is ended anyway, once: when the screen moves again, ffmpeg
+                // would fill the whole gap with copies of the last frame and encode them
+                // all at once, dropping live frames meanwhile. A fresh start (which just
+                // waits for the first frame) has nothing to fill.
+                let long_still = wgc && made && progress_at.elapsed() > Duration::from_secs(30);
+                if long_still && waited <= grace {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Some(Restart::Still);
+                }
+                if progress_at.elapsed() > grace && waited > grace {
                     let _ = child.kill();
                     let _ = child.wait();
                     break Some(Restart::Failed("capture stalled".into()));
@@ -437,6 +478,10 @@ pub fn supervise(
         if let Some(reason) = reason {
             let wait = match reason {
                 Restart::Idle => Duration::ZERO,
+                Restart::Still => {
+                    crate::log!("screen still for 30s; capture waits for it to change");
+                    Duration::ZERO
+                }
                 Restart::Switch(to) => {
                     crate::log!("game is on monitor {to}, switching");
                     Duration::ZERO

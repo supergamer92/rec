@@ -207,13 +207,7 @@ pub fn tidy() {
 
 /// Has the user been away from the keyboard and mouse for `minutes`?
 fn idle_for(minutes: u32) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    if unsafe { GetLastInputInfo(&mut li) } == 0 {
-        return false;
-    }
-    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
-    now.wrapping_sub(li.dwTime) >= minutes * 60_000
+    crate::winutil::ms_since_input() >= minutes * 60_000
 }
 
 /// Is now a good time to restart Rec for an update by itself?
