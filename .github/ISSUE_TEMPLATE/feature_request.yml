@@ -1,0 +1,11 @@
+name: Suggest something
+description: An idea for Rec, or a game you'd like kill clips in
+labels: [idea]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like Rec to do?
+      description: And what you'd use it for.
+    validations:
+      required: true

@@ -137,6 +137,60 @@ pub fn output_monitor(idx: u32) -> Option<(isize, i32, i32)> {
     }
 }
 
+/// A display that can be recorded (an output of adapter 0).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Output {
+    /// The number the `monitor` setting uses.
+    pub index: u32,
+    pub width: i32,
+    pub height: i32,
+    /// Where it is on the desktop (the main display is at 0, 0).
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
+}
+
+/// The displays that can be recorded, in the order of the `monitor` setting.
+pub fn outputs() -> Vec<Output> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
+        let Ok(adapter) = factory.EnumAdapters1(0) else { return out };
+        let mut i = 0;
+        while let Ok(output) = adapter.EnumOutputs(i) {
+            if let Ok(d) = output.GetDesc() {
+                let r = d.DesktopCoordinates;
+                out.push(Output { index: i, width: r.right - r.left, height: r.bottom - r.top, x: r.left, y: r.top, primary: r.left == 0 && r.top == 0 });
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The graphics cards' names (the first is the one the displays above are on).
+pub fn adapters() -> Vec<String> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            if let Ok(d) = adapter.GetDesc1() {
+                let name = String::from_utf16_lossy(&d.Description);
+                let name = name.trim_end_matches('\0').trim().to_string();
+                // Windows' software renderer isn't a card.
+                if !name.is_empty() && name != "Microsoft Basic Render Driver" {
+                    out.push(name);
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Is Windows HDR on for this capture output (adapter 0, output `idx`)?
 pub fn hdr(idx: u32) -> bool {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
@@ -157,6 +211,17 @@ mod tests {
     fn this_process_is_alive_and_a_bogus_one_isnt() {
         assert!(super::alive(std::process::id()));
         assert!(!super::alive(0xFFFF_FFF0));
+    }
+
+    #[test]
+    fn displays_are_numbered_like_the_monitor_setting() {
+        let outs = super::outputs();
+        for (i, o) in outs.iter().enumerate() {
+            assert_eq!(o.index as usize, i);
+            assert!(o.width > 0 && o.height > 0);
+            assert_eq!(super::output_monitor(o.index).map(|m| (m.1, m.2)), Some((o.width, o.height)));
+        }
+        assert!(outs.iter().filter(|o| o.primary).count() <= 1);
     }
 
     #[test]

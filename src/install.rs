@@ -1,4 +1,4 @@
-//! Installing and uninstalling, per user (no admin prompt), like Discord or Medal:
+//! Installing and uninstalling, per user (no admin prompt):
 //! Rec goes to %LOCALAPPDATA%\Programs\Rec with its ffmpeg, gets a Start menu
 //! shortcut, starts with Windows, and shows up in Settings > Apps with an
 //! uninstaller. `Rec Setup.exe` is rec.exe with ffmpeg packed onto its end (see
@@ -453,8 +453,11 @@ fn make_shortcut(lnk: &Path, exe: &Path, icon: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rec's icon as an .ico: the mark on a near-black tile, sharp corners, at the
-/// sizes Windows asks for (PNG-compressed entries, fine since Vista).
+/// Rec's icon as an .ico: the mark on a near-black tile with rounded corners, at
+/// the sizes Windows asks for (PNG-compressed entries, fine since Vista).
+///
+/// The same icon is built into rec.exe (build.rs) from `assets/logo/rec.ico`,
+/// which a test keeps identical to this.
 pub fn app_icon() -> Vec<u8> {
     let sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];
     let images: Vec<Vec<u8>> = sizes.iter().map(|&n| png(n, &tile(n))).collect();
@@ -480,6 +483,13 @@ fn tile(n: u32) -> Vec<u8> {
     let m = ((n as f32 * 0.62) as u32).max(12) & !1;
     let mark = crate::logo::rgba(m, false);
     let off = (n - m) / 2;
+    // Rounded corners (a little under a quarter of the side), soft at the edge.
+    let (half, radius) = (n as f32 / 2.0, n as f32 * 0.225);
+    let cover = |x: u32, y: u32| {
+        let (dx, dy) = ((x as f32 + 0.5 - half).abs() - (half - radius), (y as f32 + 0.5 - half).abs() - (half - radius));
+        let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - radius;
+        (0.5 - outside).clamp(0.0, 1.0)
+    };
     let mut out = Vec::with_capacity((n * n * 4) as usize);
     for y in 0..n {
         for x in 0..n {
@@ -494,7 +504,7 @@ fn tile(n: u32) -> Vec<u8> {
             } else {
                 base
             };
-            out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            out.extend_from_slice(&[px[0], px[1], px[2], (cover(x, y) * 255.0 + 0.5) as u8]);
         }
     }
     out
@@ -527,6 +537,13 @@ mod tests {
             assert_eq!(&ico[at..at + 8], b"\x89PNG\r\n\x1a\n");
             assert!(at + len <= ico.len());
         }
+        // The copy built into rec.exe is this one. After changing the icon:
+        // `REC_WRITE_ICON=1 cargo test icon_has_every_size`, then build again.
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/logo/rec.ico");
+        if std::env::var_os("REC_WRITE_ICON").is_some() {
+            std::fs::write(&file, &ico).unwrap();
+        }
+        assert!(std::fs::read(&file).is_ok_and(|f| f == ico), "assets/logo/rec.ico is out of date (see above)");
     }
 
     #[test]

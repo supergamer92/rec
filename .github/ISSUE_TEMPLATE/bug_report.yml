@@ -1,0 +1,27 @@
+name: Report a problem
+description: Something in Rec doesn't work the way it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game or app
+      description: What you were recording, if it matters.
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from Rec
+      description: >
+        In Rec, open Settings > Help > Report a Problem and paste what it copies here.
+        Read it through first: it has your PC's graphics card and displays, your Rec
+        settings and the end of Rec's log.
+      render: text
+    validations:
+      required: true

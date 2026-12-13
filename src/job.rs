@@ -1,4 +1,4 @@
-//! A Windows Job Object with KILL_ON_JOB_CLOSE: if clipr crashes or is killed from
+//! A Windows Job Object with KILL_ON_JOB_CLOSE: if Rec crashes or is killed from
 //! Task Manager, Windows kills ffmpeg too. No orphaned encoders eating your GPU.
 
 use std::os::windows::io::AsRawHandle;

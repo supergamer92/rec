@@ -1,7 +1,7 @@
 //! Sound effects: real recordings (CC0, see assets/sounds/CREDITS.txt) embedded in
 //! the exe and played with PlaySound straight from memory, so there's nothing to
 //! load from disk and no audio engine running. Put your own `<name>.wav` in
-//! %APPDATA%\Clipr\sounds to replace one (saved, kill, copied, error).
+//! %APPDATA%\Rec\sounds to replace one (saved, kill, copied, error).
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -1,4 +1,4 @@
-//! The Clipr mark ("In and out", assets/logo/mark.svg): two corner brackets for a
+//! The Rec mark ("In and out", assets/logo/mark.svg): two corner brackets for a
 //! clip's in and out points around a red square, the moment you pressed the key. A few
 //! rectangles on a 16-unit grid, rasterized here at whatever size Windows wants,
 //! so the tray and taskbar icons stay crisp with no image files to ship.

@@ -205,6 +205,7 @@ body.in-settings .nav .nav-item.on svg, body.in-settings .nav .nav-item.on .n { 
 @keyframes rec { 0% { box-shadow: 0 0 0 0 rgba(255,69,58,.45); } 70%, 100% { box-shadow: 0 0 0 6px rgba(255,69,58,0); } }
 .status.off .dot { animation: none; }
 .status.off .dot { background: var(--label-3); }
+.status.held .dot { border-radius: 1px; }
 .status button { color: var(--accent); font-weight: 600; }
 
 /* ---------------------------------------------------------------- library */
@@ -448,6 +449,7 @@ body.in-settings .toolbar { padding-left: var(--pg-left); }
 .row .text { width: 200px; height: 30px; padding: 0 9px; border: 0; outline: 0; }
 .row .text:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 .row .num-in { width: 56px; }
+.row .text.path, .row .select.long { width: 250px; }
 .row .select { width: 200px; height: 30px; border-radius: var(--r-s); padding-left: 11px; }
 .row .btn { height: 28px; }
 /* Switch: a recessed track, a square knob; red when on. Sized like Apple's and
@@ -631,6 +633,33 @@ body.selecting .toasts { bottom: 76px; }
 .modal p { color: var(--label-2); }
 .modal .mf { display: flex; gap: 8px; padding: 0 22px 20px; }
 .modal .mf .btn { flex: 1; justify-content: center; }
+/* Wider sheets, read rather than answered: the problem report, shortcuts, credits. */
+.modal.wide { width: min(640px, calc(100vw - 80px)); max-height: calc(100vh - 96px); display: flex; flex-direction: column; text-align: left; }
+.modal.wide .mb { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 16px; }
+.modal.wide .mf { justify-content: flex-end; }
+.modal.wide .mf .btn { flex: none; min-width: 104px; }
+.modal .pre {
+  flex: 1; min-height: 120px; overflow: auto; margin-top: 14px; padding: 12px 14px; border-radius: var(--r-s);
+  background: rgba(0,0,0,.3); box-shadow: inset 0 0 0 1px var(--hairline-2);
+  font: 11.5px/1.55 "Cascadia Mono", Consolas, monospace; color: var(--label-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text;
+}
+.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 0 32px; margin-top: 6px; overflow: auto; }
+.keys h4 { grid-column: 1 / -1; font-size: 11px; font-weight: 600; color: var(--label-3); margin: 14px 0 4px; }
+.keys div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px; color: var(--label-2); }
+.keys div span:last-child { display: flex; gap: 4px; flex: none; }
+.credits { flex: 1; min-height: 0; overflow: auto; margin-top: 10px; padding-right: 6px; user-select: text; }
+.credits h4 { font: 600 13px var(--display); color: var(--label); margin: 18px 0 6px; }
+.credits h4:first-child { margin-top: 4px; }
+.credits p { margin-bottom: 8px; }
+.credits code { font: 12px "Cascadia Mono", Consolas, monospace; color: var(--label); }
+.credits .li { color: var(--label-2); padding: 1px 0; overflow-wrap: anywhere; }
+.credits .li b { color: var(--label); font-weight: 500; }
+.credits pre, .credits details { border-radius: var(--r-s); background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 1px var(--hairline-2); margin: 6px 0; }
+.credits pre { padding: 10px 12px; font: 11px/1.5 "Cascadia Mono", Consolas, monospace; color: var(--label-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.credits details pre { margin: 0; background: none; box-shadow: none; border-radius: 0; padding-top: 0; }
+.credits summary { padding: 8px 12px; cursor: default; color: var(--label-2); list-style-position: inside; }
+.credits summary b { color: var(--label); font-weight: 500; margin-right: 8px; }
+.credits summary span { font-size: 12px; color: var(--label-3); }
 .field { width: 100%; height: 32px; padding: 0 11px; border-radius: var(--r-s); margin-top: 12px; background: rgba(0,0,0,.25); border: 0; outline: 0; box-shadow: inset 0 0 0 1px var(--hairline-2); text-align: left; }
 .field:focus { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
 .toasts { position: fixed; left: calc(50% + var(--side) / 2); bottom: 24px; transform: translateX(-50%); z-index: 95; display: grid; gap: 6px; justify-items: center; pointer-events: none; }
@@ -913,7 +942,8 @@ async function refresh() {
   const keyChanged = r.hotkey !== S.hotkey || r.clipSeconds !== S.clipSeconds;
   S.hotkey = r.hotkey; S.clipSeconds = r.clipSeconds; S.recordHotkey = r.recordHotkey;
   paintUpdate(r.update);
-  setStatus(r.running);
+  S.longHotkey = r.longHotkey;
+  setStatus(r.running, r.paused);
   if (!!r.recording !== !!S.rec || (r.recording && Math.abs(r.recording.elapsed - (S.rec.elapsed + (Date.now() - S.rec.at) / 1000)) > 3)) setRec(r.recording);
   else paintRec();
   S.icons = r.icons || {};
@@ -927,12 +957,17 @@ async function refresh() {
   prepareNewest();
 }
 
-function setStatus(running) {
+function setStatus(running, paused) {
   S.running = running;
+  // Paused by you, with the switch in the tray menu.
+  S.paused = !!(running && paused);
   const el = $('#status');
-  el.classList.toggle('off', !running);
-  el.title = running ? `Press ${prettyHotkey(S.hotkey).join('+')} to save a clip` : '';
-  el.innerHTML = running
+  el.classList.toggle('off', !running || S.paused);
+  el.classList.toggle('held', S.paused);
+  el.title = S.paused ? 'Rec is paused. Turn Pause off from its tray icon to record again.' : running ? `Press ${prettyHotkey(S.hotkey).join('+')} to save a clip` : '';
+  el.innerHTML = S.paused
+    ? `<span class="dot"></span>Paused`
+    : running
     ? `<span class="dot"></span>Ready to Clip<kbd>${esc(prettyHotkey(S.hotkey).join('+'))}</kbd>`
     : `<span class="dot"></span>Not recording<button id="start-rec">Start</button>`;
   const b = $('#start-rec');
@@ -1416,13 +1451,14 @@ function prepareNewest() {
     call('prepareCopy', { path: c.path }).catch(() => {});
   }, 2000);
 }
-function modal(html, onOk) {
+function modal(html, onOk, wide = false) {
+  $('#modal').classList.toggle('wide', wide);
   $('#modal').innerHTML = html;
   $('#scrim').classList.add('on');
   const close = () => $('#scrim').classList.remove('on');
   $('#modal').querySelector('[data-cancel]').onclick = close;
   const ok = $('#modal').querySelector('[data-ok]');
-  ok.onclick = async () => { ok.disabled = true; try { await onOk(); close(); } catch (e) { toast(e.message, true); ok.disabled = false; } };
+  if (ok) ok.onclick = async () => { ok.disabled = true; try { await onOk(); close(); } catch (e) { toast(e.message, true); ok.disabled = false; } };
   const input = $('#modal').querySelector('input');
   (input || $('#modal').querySelector('[data-focus]') || ok).focus();
   if (input) { input.select(); input.onkeydown = e => { if (e.key === 'Enter') ok.click(); if (e.key === 'Escape') close(); }; }
@@ -1784,6 +1820,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if ($('#scrim').classList.contains('on')) { if (e.key === 'Escape') $('#scrim').classList.remove('on'); return; }
+  if (e.key === '?' && !e.target.matches('input, select, textarea')) { e.preventDefault(); showShortcuts(); return; }
   if ($('#drawer').classList.contains('on')) { if (e.key === 'Escape' && !e.target.matches('input')) closeSettings(); return; }
   const typing = e.target.matches('input, select');
   if (!$('#theater').classList.contains('on')) {
@@ -1827,6 +1864,20 @@ function prettyHotkey(s) {
 }
 const LENGTH = v => v >= 60 ? `${Math.floor(v / 60)}m ${v % 60 ? (v % 60) + 's' : ''}`.trim() : v + 's';
 const QUALITY = v => v <= 17 ? 'Very High' : v <= 21 ? 'High' : v <= 25 ? 'Balanced' : v <= 29 ? 'Smaller' : 'Smallest';
+/** The displays Rec can record, as the Monitor setting numbers them. */
+function monitorOptions() {
+  const list = (S.monitors || []).map(m => [m.index, `Monitor ${m.index + 1}${m.primary ? ' (Main)' : ''} · ${m.width} × ${m.height}`]);
+  const cur = S.cfg ? S.cfg.monitor : 0;
+  // The one in your settings may be unplugged right now: keep it choosable.
+  if (!list.some(([i]) => i === cur)) list.push([cur, `Monitor ${cur + 1} (Not Connected)`]);
+  return list;
+}
+/** "Recording" and its details, from what the running Rec says it's doing. */
+function statusParts() {
+  if (!S.running) return ['Not Running', 'Start Rec from the Start menu, or with the Start button in the sidebar.'];
+  const [head, ...rest] = (S.status || 'Running').split(' · ');
+  return [head, rest.join(' · ')];
+}
 const SECTIONS = () => [
   { title: 'Capture', rows: [
     { key: 'hotkey', label: 'Clip Hotkey', type: 'hotkey' },
@@ -1841,8 +1892,10 @@ const SECTIONS = () => [
     { key: 'encoder', label: 'Encoder', desc: 'Auto picks your graphics card.', type: 'select', options: [
       ['auto', 'Auto'], ['h264_nvenc', 'NVIDIA H.264'], ['hevc_nvenc', 'NVIDIA HEVC'], ['av1_nvenc', 'NVIDIA AV1'],
       ['h264_amf', 'AMD H.264'], ['hevc_amf', 'AMD HEVC'], ['h264_qsv', 'Intel H.264'], ['hevc_qsv', 'Intel HEVC'], ['libx264', 'CPU x264 (slow)']] },
+    { key: 'engine', label: 'Recorder', desc: S.engine ? 'Rec\'s own recorder is the lightest. Switch to ffmpeg if recordings come out wrong.' : 'Rec\'s own recorder needs an NVIDIA graphics card, so ffmpeg records on this PC.',
+      type: 'select', options: [['auto', 'Automatic'], ['ffmpeg', 'ffmpeg']], when: () => S.engine },
     { key: 'follow_game', label: 'Follow the Game', desc: 'Records whichever monitor your game is on.', type: 'toggle' },
-    { key: 'monitor', label: 'Monitor', desc: '0 is your main display.', type: 'number', min: 0, max: 8 },
+    { key: 'monitor', label: 'Monitor', desc: 'The screen Rec records.', type: 'select', long: true, options: monitorOptions() },
     { key: 'draw_mouse', label: 'Show Cursor', type: 'toggle' },
   ]},
   { title: 'Audio', rows: [
@@ -1863,7 +1916,9 @@ const SECTIONS = () => [
     { key: 'auto_clip_after', label: 'After Last Kill', type: 'range', min: 1, max: 10, step: 1, fmt: v => v + 's', when: c => c.auto_clip },
   ]},
   { title: 'Clips', rows: [
-    { key: 'output_dir', label: 'Save Clips To', type: 'text' },
+    { key: 'output_dir', label: 'Save Clips To', type: 'folder' },
+    { key: '__usage', label: 'Storage Used', desc: S.usage && S.usage.free != null ? `${fmtSize(S.usage.free)} free on this drive.` : '', type: 'info',
+      text: S.usage ? `${fmtSize(S.usage.bytes)} · ${S.usage.clips} ${S.usage.clips === 1 ? 'clip' : 'clips'}` : '', button: 'Open Folder' },
     { key: 'folder_per_game', label: 'Folder per Game', type: 'toggle' },
     { key: 'storage_limit_gb', label: 'Storage Limit', desc: 'Oldest clips go to the Recycle Bin past this.', type: 'select', options: [[0, 'No Limit'], ...[10, 25, 50, 100, 250, 500].map(v => [v, v + ' GB'])] },
     { key: 'notification', label: 'Pop-up When Saved', type: 'toggle' },
@@ -1873,9 +1928,18 @@ const SECTIONS = () => [
   { title: 'System', rows: [
     { key: '__autostart', label: 'Start with Windows', type: 'toggle' },
     { key: '__welcome', label: 'Welcome Tour', type: 'action', button: 'Show' },
+    { key: '__keys', label: 'Keyboard Shortcuts', desc: 'Press ? anywhere in this window to see them.', type: 'action', button: 'Show' },
+  ]},
+  { title: 'Help', rows: [
+    { key: '__status', label: 'Status', desc: statusParts()[1], type: 'info', text: statusParts()[0] },
+    { key: '__report', label: 'Report a Problem', desc: 'Gathers what a report needs: this PC, your settings and the end of Rec\'s log.', type: 'action', button: 'Report…' },
     { key: '__logs', label: 'Logs', desc: 'What Rec has been doing, for when something goes wrong.', type: 'action', button: 'Open' },
-    { key: '__version', label: 'Version', desc: S.update ? `Rec ${S.update} is downloaded and goes in when Rec restarts.` : S.installed ? 'Updates download by themselves and go in while you\'re away.' : 'This copy isn\'t installed, so it doesn\'t update itself.',
+  ]},
+  { title: 'About', rows: [
+    { key: '__version', label: 'Version', desc: S.update ? `Rec ${S.update} is downloaded and goes in when Rec restarts.` : S.installed ? '' : 'This copy isn\'t installed, so it doesn\'t update itself.',
       type: 'info', text: `${S.version || ''}`, button: S.update ? 'Restart to Update' : S.installed ? 'Check Now' : null },
+    { key: 'auto_update', label: 'Update Automatically', desc: 'Looks for a new version on GitHub a few times a day and puts it in while you\'re away.', type: 'toggle', when: () => S.installed },
+    { key: '__credits', label: 'Acknowledgements', desc: 'The software and sounds Rec is built with, and their licences.', type: 'action', button: 'View' },
   ]},
 ];
 
@@ -1925,6 +1989,7 @@ $('#drawer-scrim').onclick = closeSettings;
 async function loadSettings() {
   try {
     const r = await call('settings');
+    S.monitors = r.monitors || []; S.usage = r.usage; S.status = r.status; S.engine = !!r.engine;
     S.mics = r.mics; S.hdr = !!r.hdr; S.version = r.version; S.installed = !!r.installed; if (r.update) S.update = r.update; S.saved = { ...r.config, __autostart: r.autostart }; S.cfg = { ...S.saved };
     renderSettings(r.error);
   } catch (e) { toast(e.message, true); }
@@ -1947,9 +2012,10 @@ function renderSettings(error) {
       const lab = `aria-labelledby="lbl-${row.key}"`;
       if (row.type === 'toggle') ctl = `<button class="switch${v ? ' on' : ''}" role="switch" aria-checked="${!!v}" ${lab} data-k="${row.key}"></button>`;
       else if (row.type === 'range') ctl = `<input type="range" ${lab} data-k="${row.key}" min="${row.min}" max="${row.max}" step="${row.step}" value="${v}"${row.invert ? ' style="direction:rtl"' : ''}><span class="val">${esc(row.fmt(v))}</span>`;
-      else if (row.type === 'select') ctl = `<select class="select" ${lab} data-k="${row.key}">${row.options.map(([ov, ol]) => `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`).join('')}</select>`;
+      else if (row.type === 'select') ctl = `<select class="select${row.long ? ' long' : ''}" ${lab} data-k="${row.key}">${row.options.map(([ov, ol]) => `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`).join('')}</select>`;
       else if (row.type === 'number') ctl = `<input class="text num-in" type="number" ${lab} data-k="${row.key}" min="${row.min}" max="${row.max}" value="${v}">`;
       else if (row.type === 'text') ctl = `<input class="text" ${lab} data-k="${row.key}" value="${esc(v)}" spellcheck="false">`;
+      else if (row.type === 'folder') ctl = `<input class="text path" ${lab} data-k="${row.key}" value="${esc(v)}" spellcheck="false"><button class="btn" data-act="__browse">Browse…</button>`;
       else if (row.type === 'listen') ctl = `<div class="meter${S.listening ? '' : ' idle'}" aria-hidden="true"><i id="mic-meter"></i></div><button class="switch${S.listening ? ' on' : ''}" role="switch" aria-checked="${S.listening}" ${lab} id="mic-listen"></button>`;
       else if (row.type === 'action') ctl = `<button class="btn" ${lab} data-act="${row.key}">${row.button}</button>`;
       else if (row.type === 'info') ctl = `<span class="info num">${esc(row.text)}</span>${row.button ? `<button class="btn" data-act="${row.key}">${row.button}</button>` : ''}`;
@@ -1992,6 +2058,22 @@ function renderSettings(error) {
   body.querySelectorAll('input.text').forEach(el => el.oninput = () => { c[el.dataset.k] = el.type === 'number' ? +el.value : el.value; syncSaveBar(); });
   body.querySelectorAll('[data-hk]').forEach(el => el.onclick = () => listenHotkey(el.dataset.hk));
   body.querySelector('[data-act="__logs"]').onclick = () => call('openLogs');
+  body.querySelector('[data-act="__keys"]').onclick = showShortcuts;
+  body.querySelector('[data-act="__credits"]').onclick = showCredits;
+  body.querySelector('[data-act="__report"]').onclick = e => reportProblem(e.currentTarget);
+  body.querySelector('[data-act="__usage"]').onclick = () => call('open', { path: c.output_dir });
+  body.querySelector('[data-act="__browse"]').onclick = async e => {
+    const b = e.currentTarget;
+    b.disabled = true; // Windows' folder picker is open over the window
+    try {
+      const picked = await call('browse', { path: c.output_dir });
+      if (picked && picked !== c.output_dir) {
+        c.output_dir = picked;
+        S.usage = await call('usage', { path: picked }).catch(() => null);
+      }
+    } catch (err) { toast(err.message, true); }
+    renderSettings();
+  };
   const upd = body.querySelector('[data-act="__version"]');
   if (upd) upd.onclick = async () => {
     if (S.update) return restartToUpdate();
@@ -2006,6 +2088,72 @@ function renderSettings(error) {
   body.querySelector('[data-act="__welcome"]').onclick = () => { if (closeSettings(false)) showOnboarding(null, true); };
   syncSaveBar();
 }
+// ---- Sheets opened from Settings (and ? for the shortcuts).
+function showShortcuts() {
+  const k = (...keys) => keys.map(x => `<kbd>${esc(x)}</kbd>`).join('');
+  const hot = v => v ? prettyHotkey(v).map(p => `<kbd>${esc(p)}</kbd>`).join('') : '<kbd>Off</kbd>';
+  const row = (label, keys) => `<div><span>${label}</span><span>${keys}</span></div>`;
+  modal(`<div class="mb"><h3>Keyboard Shortcuts</h3><div class="keys">
+    <h4>Anywhere, Even in a Game</h4>
+    ${row('Save a clip', hot(S.hotkey))}${row('Save a long clip', hot(S.longHotkey))}
+    ${row('Start or stop a recording', hot(S.recordHotkey))}<div></div>
+    <h4>Clips</h4>
+    ${row('Search', k('/'))}${row('Select all', k('Ctrl', 'A'))}
+    ${row('Delete', k('Del'))}${row('Clear the selection', k('Esc'))}
+    ${row('Clip menu', k('Shift', 'F10'))}${row('This list', k('?'))}
+    <h4>Player</h4>
+    ${row('Play or pause', k('Space'))}${row('Back or forward 5 s', k('←', '→'))}
+    ${row('Trim start, trim end', k('I', 'O'))}${row('Mute', k('M'))}
+    ${row('Copy for Discord', k('D'))}${row('Copy', k('C'))}
+    ${row('Star', k('S'))}${row('Fullscreen', k('F'))}
+    ${row('Delete', k('Del'))}${row('Back to the clips', k('Esc'))}
+  </div></div><div class="mf"><button class="btn" data-cancel data-focus>Done</button></div>`, null, true);
+}
+async function reportProblem(btn) {
+  btn.disabled = true;
+  try {
+    const r = await call('report');
+    modal(`<div class="mb"><h3>Report a Problem</h3>
+      <p>${r.copied ? 'These details are on your clipboard, ready to paste into the report.' : 'Select these details and copy them into the report.'} Read them through first: they cover this PC, your settings and the end of Rec’s log. The name of your user folder is left out.</p>
+      <div class="pre" tabindex="0">${esc(r.text)}</div></div>
+      <div class="mf"><button class="btn" data-cancel>Close</button><button class="btn primary" data-ok data-focus>Open the Report Page</button></div>`,
+      () => call('openIssues'), true);
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+}
+/** The notices file (a little Markdown) as a page: headings, lists, and each licence folded away. */
+function creditsHtml(md) {
+  const out = [];
+  let para = [], code = null, title = null;
+  const inline = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  const flush = () => { if (para.length) { out.push(`<p>${inline(para.join(' '))}</p>`); para = []; } };
+  for (const line of md.split(/\r?\n/)) {
+    if (line.startsWith('````')) {
+      if (code) {
+        const text = `<pre>${esc(code.join('\n'))}</pre>`;
+        out.push(title ? `<details><summary>${title}</summary>${text}</details>` : text);
+        code = null; title = null;
+      } else { flush(); code = []; }
+    } else if (code) code.push(line);
+    else if (line.startsWith('### ')) { flush(); title = `<b>${esc(line.slice(4))}</b>`; }
+    else if (title && line.startsWith('Used by: ')) title += `<span>${esc(line.slice(9).replace(/\.$/, ''))}</span>`;
+    else if (line.startsWith('## ')) { flush(); out.push(`<h4>${esc(line.slice(3))}</h4>`); }
+    else if (line.startsWith('# ')) flush();
+    else if (line.startsWith('- ')) { flush(); out.push(`<div class="li">${inline(line.slice(2))}</div>`); }
+    else if (!line.trim()) flush();
+    else para.push(line);
+  }
+  flush();
+  return out.join('');
+}
+async function showCredits() {
+  try {
+    const md = await call('licenses');
+    modal(`<div class="mb"><h3>Acknowledgements</h3><div class="credits" tabindex="0">${creditsHtml(md)}</div></div>
+      <div class="mf"><button class="btn" data-cancel data-focus>Done</button></div>`, null, true);
+  } catch (e) { toast(e.message, true); }
+}
+
 // ---- Hear my mic: the backend plays the mic to your output and sends levels.
 async function setListening(on) {
   S.listening = on;
@@ -2211,6 +2359,29 @@ async function selftest() {
     }
     const st = await call('settings');
     out.settings = { hotkey: st.config.hotkey, mics: st.mics.length, autoClip: st.config.auto_clip };
+    out.settings.monitors = (st.monitors || []).map(m => `${m.index}:${m.width}x${m.height}${m.primary ? '*' : ''}`);
+    Object.assign(out.settings, { usage: st.usage, status: st.status, engine: st.engine, autoUpdate: st.config.auto_update });
+    // Settings' new rows and the sheets they open, with the real backend behind them.
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    openSettings(); await wait(700);
+    out.settingsRows = {
+      rows: document.querySelectorAll('#settings .row').length,
+      monitorOptions: [...document.querySelectorAll('#settings [data-k="monitor"] option')].map(o => o.textContent),
+      browse: !!document.querySelector('#settings [data-act="__browse"]'),
+      usage: document.querySelector('#settings [data-row="__usage"] .info')?.textContent,
+      status: document.querySelector('#settings [data-row="__status"]')?.textContent,
+    };
+    document.querySelector('#settings [data-act="__report"]').click(); await wait(1500);
+    const shown = $('#modal .pre')?.textContent || '';
+    out.report = { chars: shown.length, firstLine: shown.split('\n')[0], parts: ['\nSettings\n', '\nLog\n'].every(p => shown.includes(p)), userFolder: /\\Users\\[^\\%]+\\/i.test(shown) };
+    $('#modal [data-cancel]').click();
+    await showCredits();
+    out.credits = { licences: document.querySelectorAll('#modal details').length, crates: document.querySelectorAll('#modal .li').length };
+    $('#modal [data-cancel]').click();
+    showShortcuts();
+    out.shortcuts = document.querySelectorAll('#modal .keys div').length;
+    $('#modal [data-cancel]').click();
+    out.usageOfFolder = await call('usage', { path: st.config.output_dir });
     // Settings, then back to a view: the clips must be visible and on top.
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const probe = () => {

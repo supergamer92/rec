@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Settings live in %APPDATA%\Clipr\config.toml. Edits apply as soon as you save.
+/// Settings live in %APPDATA%\Rec\config.toml. Edits apply as soon as you save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -79,7 +79,10 @@ pub struct Config {
     /// Length of each chunk in the rolling buffer. Smaller = clips end closer to the
     /// moment you pressed the hotkey, but more files.
     pub segment_seconds: u32,
-    /// Optional explicit path to ffmpeg.exe. Otherwise: next to clipr.exe, then PATH.
+    /// The installed Rec looks for a newer version on GitHub a few times a day and
+    /// puts it in while you're away. Off: only "Check Now" in Settings looks.
+    pub auto_update: bool,
+    /// Optional explicit path to ffmpeg.exe. Otherwise: next to rec.exe, then PATH.
     pub ffmpeg_path: Option<PathBuf>,
 }
 
@@ -120,6 +123,7 @@ impl Default for Config {
             auto_clip_after: 4,
             auto_clip_min_kills: 2,
             segment_seconds: 2,
+            auto_update: true,
             ffmpeg_path: None,
         }
     }

@@ -2,7 +2,7 @@
 //!
 //! Siege has its own double-checked detector (`autoclip`, `killfeed`). Counter-Strike
 //! 2 tells us itself (`cs2`, Valve's game state integration). The others have no API,
-//! so, like Medal, we look at one small part of the screen a few times a second while
+//! so we look at one small part of the screen a few times a second while
 //! the game is focused, and every rule here was worked out and checked on real clips:
 //! - Valorant: your own kill-feed rows (top right) are the only ones with a gold edge.
 //! - Marvel Rivals: your own kill-feed rows are the only ones on a white plate.

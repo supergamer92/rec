@@ -1,7 +1,8 @@
 //! Auto-update from GitHub Releases (`REPO`, public; it holds only installers).
 //!
 //! The installed Rec checks a minute after it starts and then every 6 hours: one
-//! small HTTPS request. When there's a newer version it downloads that release's
+//! small HTTPS request (`auto_update = false` in the settings turns that off, and
+//! then nothing is applied unless you ask). When there's a newer version it downloads that release's
 //! `Rec-Setup.exe` in the background and checks it (size, SHA-256 from GitHub, and
 //! that it really is a Rec setup). The update is then applied:
 //! - when Rec next starts with Windows (before it starts recording), or
@@ -22,6 +23,8 @@ use std::time::Duration;
 
 /// owner/name of the public repo whose releases are the updates.
 pub const REPO: &str = "supergamer92/rec-releases";
+/// Where problems are reported.
+pub const ISSUES: &str = "https://github.com/supergamer92/rec-releases/issues/new";
 /// The release asset to download (spaces in uploaded names become dots on GitHub,
 /// so the release script uploads it under this name).
 const ASSET: &str = "Rec-Setup.exe";
@@ -228,12 +231,15 @@ pub fn spawn_checker(main_thread: u32, msg: u32) {
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(60));
             loop {
-                match check() {
-                    Ok(Some(_)) => unsafe {
-                        windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(main_thread, msg, 0, 0);
-                    },
-                    Ok(None) => {}
-                    Err(e) => crate::log!("update check failed: {e:#}"),
+                // Read each time: the switch in Settings can change while Rec runs.
+                if crate::config::Config::load().0.auto_update {
+                    match check() {
+                        Ok(Some(_)) => unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(main_thread, msg, 0, 0);
+                        },
+                        Ok(None) => {}
+                        Err(e) => crate::log!("update check failed: {e:#}"),
+                    }
                 }
                 std::thread::sleep(CHECK_EVERY);
             }

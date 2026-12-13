@@ -19,6 +19,7 @@ mod update;
 mod buffer;
 mod clips;
 mod config;
+mod diag;
 mod engine;
 mod job;
 mod library;
@@ -76,6 +77,9 @@ const WM_UPDATE_READY: u32 = WM_APP + 11;
 /// "Restart to Update" in the clips window.
 pub const UPDATE_EVENT: &str = "Local\\rec-update-now\0";
 const WM_REMOTE_UPDATE: u32 = WM_APP + 12;
+/// Pauses Rec or turns it back on (`rec.exe --pause`; the tray menu's switch).
+const PAUSE_EVENT: &str = "Local\\rec-toggle-pause\0";
+const WM_REMOTE_PAUSE: u32 = WM_APP + 14;
 
 fn run() -> Result<()> {
     #[cfg(debug_assertions)]
@@ -244,16 +248,20 @@ fn run() -> Result<()> {
     }
     let wants_save = std::env::args().any(|a| a == "--save");
     let wants_record = std::env::args().any(|a| a == "--record");
+    let wants_pause = std::env::args().any(|a| a == "--pause");
     if already_running() {
-        // `rec.exe --save` / `--record`: ask the running instance for a clip, or to
-        // start/stop recording (Stream Deck, macro keys, scripts...).
-        if wants_save || wants_record {
-            signal(if wants_save { SAVE_EVENT } else { RECORD_EVENT });
+        // `rec.exe --save` / `--record` / `--pause`: ask the running instance for a
+        // clip, to start/stop recording, or to pause (Stream Deck, macro keys, scripts...).
+        if wants_save || wants_record || wants_pause {
+            signal(if wants_save { SAVE_EVENT } else if wants_record { RECORD_EVENT } else { PAUSE_EVENT });
             return Ok(());
         }
-        // Launched again from a shortcut / Start / the exe: Clipr is already
+        // Launched again from a shortcut / Start / the exe: Rec is already
         // recording in the tray, so show the clips window (or focus it).
         return library::run();
+    }
+    if wants_pause {
+        return Ok(()); // nothing is running, so there's nothing to pause
     }
     let moved = migrate::from_clipr(true); // the app used to be called Clipr
     log::init(); // only the primary instance owns the log file
@@ -263,7 +271,7 @@ fn run() -> Result<()> {
     log!("Rec {}", update::current());
     // Starting with Windows and an update is waiting: install it before anything
     // starts recording (the setup starts Rec again).
-    if std::env::args().any(|a| a == "--background") && update::installed() {
+    if std::env::args().any(|a| a == "--background") && update::installed() && Config::load().0.auto_update {
         if let Some(r) = update::ready() {
             match update::apply(&r, false) {
                 Ok(()) => return Ok(()),
@@ -274,6 +282,7 @@ fn run() -> Result<()> {
     listen_for_remote_save();
     listen_for(install::QUIT_EVENT, WM_REMOTE_QUIT);
     listen_for(RECORD_EVENT, WM_REMOTE_RECORD);
+    listen_for(PAUSE_EVENT, WM_REMOTE_PAUSE);
     listen_for(UPDATE_EVENT, WM_REMOTE_UPDATE);
     catch_crashes();
     update::spawn_checker(unsafe { GetCurrentThreadId() }, WM_UPDATE_READY);
@@ -319,6 +328,7 @@ fn run() -> Result<()> {
     while LEFT_SAVING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
+    diag::clear();
     log!("bye");
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("rec"));
     Ok(())
@@ -489,7 +499,8 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
     let save = |seconds: u32, skip_end: u32, kills: u32| {
         let auto = kills > 0;
         if recorder::paused() && buffer.segments().is_empty() {
-            overlay.show(Tone::Error, "Nothing to save", "Rec records while a game is running (Settings)", None);
+            let why = if recorder::user_paused() { "Rec is paused. Turn Pause off in the tray menu" } else { "Rec records while a game is running (Settings)" };
+            overlay.show(Tone::Error, "Nothing to save", why, None);
             return;
         }
         if saving.swap(true, Ordering::SeqCst) {
@@ -594,6 +605,7 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
         let look = (buffer.recording().is_some(), recorder::paused());
         let tip = match buffer.recording() {
             Some(r) => format!("{}: recording {}", config::APP_NAME, traymenu::clock(r.elapsed().as_secs())),
+            None if recorder::user_paused() => format!("{}: paused", config::APP_NAME),
             None if look.1 => format!("{}: paused until a game is running", config::APP_NAME),
             None => tooltip.clone(),
         };
@@ -629,6 +641,8 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
         } else {
             let fg = winutil::foreground_app_exe();
             let app = fg.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| "Desktop".into());
+            // Asking for a recording is asking Rec to record again.
+            recorder::set_user_paused(false);
             let rec = buffer.start_recording(app, fg.map(|(_, p)| p));
             log!("recording started ({}, from chunk {})", rec.app, rec.start);
             if cfg.sound {
@@ -639,6 +653,13 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                 overlay.show(Tone::Busy, "Recording", &how, None);
             }
         }
+        refresh_tray();
+    };
+
+    // The tray menu's Pause switch, or `rec.exe --pause`.
+    let toggle_pause = || {
+        // A recording you started keeps going: there's nothing to pause then.
+        recorder::set_user_paused(!recorder::user_paused() && buffer.recording().is_none());
         refresh_tray();
     };
 
@@ -659,6 +680,10 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
             }
             if msg.message == WM_REMOTE_RECORD && msg.hwnd.is_null() {
                 toggle_record(None);
+                continue;
+            }
+            if msg.message == WM_REMOTE_PAUSE && msg.hwnd.is_null() {
+                toggle_pause();
                 continue;
             }
             if msg.message == WM_UPDATE_READY && msg.hwnd.is_null() {
@@ -719,6 +744,7 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                     }
                     Some(Cmd::Quit) => break Exit::Quit,
                     Some(Cmd::Record) => toggle_record(None),
+                    Some(Cmd::Pause) => toggle_pause(),
                     Some(Cmd::Update) => {
                         if buffer.recording().is_some() || rec_saving.load(Ordering::SeqCst) {
                             overlay.show(Tone::Error, "Recording in progress", "Stop it first, then restart to update", None);
@@ -746,7 +772,7 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                     update_check = Instant::now();
                     let busy = saving.load(Ordering::SeqCst) || rec_saving.load(Ordering::SeqCst);
                     if let Some(r) = pending_update.borrow().as_ref() {
-                        if !busy && update::quiet_moment(buffer.recording().is_some()) {
+                        if !busy && cfg.auto_update && update::quiet_moment(buffer.recording().is_some()) {
                             if let Err(e) = update::apply(r, false) {
                                 log!("update: {e:#}");
                             }
@@ -774,7 +800,13 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
                     TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => open_library(),
                     TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, .. } => {
                         let state = traymenu::State {
-                            recording: if recorder::paused() { traymenu::Recording::Paused } else { recording_state(&buffer, started) },
+                            recording: if recorder::user_paused() {
+                                traymenu::Recording::Held
+                            } else if recorder::paused() {
+                                traymenu::Recording::Paused
+                            } else {
+                                recording_state(&buffer, started)
+                            },
                             record: buffer.recording().map(|r| r.elapsed().as_secs()),
                             record_hotkey: record_key.clone(),
                             update: pending_update.borrow().as_ref().map(|r| r.version.clone()),
@@ -969,7 +1001,7 @@ fn already_running() -> bool {
     }
 }
 
-/// The Clipr mark, drawn at the tray's exact size (16 px at 100%, 20 at 125%...)
+/// The Rec mark, drawn at the tray's exact size (16 px at 100%, 20 at 125%...)
 /// in the colours that suit the taskbar.
 fn make_icon(recording: bool, paused: bool) -> Icon {
     let n = (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON) }).clamp(16, 64) as u32;

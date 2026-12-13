@@ -433,7 +433,7 @@ pub(crate) unsafe fn gradient_quad(hdc: HDC, l: i32, t: i32, r: i32, b: i32, tl:
     }
 }
 
-/// Debug builds: `clipr.exe --render-toasts <dir> [thumb.bmp]` draws each pop-up
+/// Debug builds: `rec.exe --render-toasts <dir> [thumb.bmp]` draws each pop-up
 /// state into BMP files, to check the design without showing anything on screen.
 #[cfg(debug_assertions)]
 pub fn render_to_files(dir: &std::path::Path, image: Option<PathBuf>, scale: f32) {

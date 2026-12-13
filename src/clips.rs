@@ -776,6 +776,12 @@ fn clip_files(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     out
 }
 
+/// How many clips there are under `root` and the space they take.
+pub fn usage(root: &Path) -> (usize, u64) {
+    let files = clip_files(root);
+    (files.len(), files.iter().map(|c| c.1).sum())
+}
+
 /// The clips to remove (oldest first) to get `root` under `limit` bytes, never `keep`.
 /// Starred clips count toward the limit but are never picked.
 fn over_limit(files: &[(PathBuf, u64, std::time::SystemTime)], limit: u64, keep: &Path, starred: impl Fn(&Path) -> bool) -> Vec<PathBuf> {

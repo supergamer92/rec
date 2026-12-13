@@ -1,6 +1,6 @@
 //! The tray icon's menu: a small panel in the same materials as the rest of Rec
-//! (lit near-black plate, hairlines, sharp corners, red only where it means
-//! something), instead of Windows' stock menu. Plain Win32 + GDI like the clip
+//! (lit near-black plate, hairlines, red only where it means something), instead
+//! of Windows' stock menu. Plain Win32 + GDI like the clip
 //! pop-up: no webview, and its animation timer only runs while it's open.
 //!
 //! It runs on the main thread; picking something posts `WM_TRAY_CMD` (wParam = a
@@ -51,13 +51,27 @@ pub enum Cmd {
     Quit,
     Record,
     Update,
+    Pause,
 }
 
 impl Cmd {
+    const ALL: [Cmd; 12] = [
+        Cmd::Save,
+        Cmd::SaveLong,
+        Cmd::LastClip,
+        Cmd::Open,
+        Cmd::Folder,
+        Cmd::AutoClip,
+        Cmd::Autostart,
+        Cmd::Settings,
+        Cmd::Quit,
+        Cmd::Record,
+        Cmd::Update,
+        Cmd::Pause,
+    ];
+
     pub fn from(w: usize) -> Option<Cmd> {
-        [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record, Cmd::Update]
-            .into_iter()
-            .find(|c| *c as usize == w)
+        Cmd::ALL.into_iter().find(|c| *c as usize == w)
     }
 }
 
@@ -68,6 +82,8 @@ pub enum Recording {
     Off,
     /// Waiting for a game (record_only_in_games).
     Paused,
+    /// Paused by you, with the switch in this menu.
+    Held,
 }
 
 /// What the panel shows; filled in by the main loop each time it opens.
@@ -128,7 +144,9 @@ fn rows(s: &State) -> Vec<Row> {
         row(Cmd::LastClip, "Show Last Clip", "", Kind::Plain, s.has_last, false),
         row(Cmd::Open, "Open Rec", "", Kind::Plain, true, true),
         row(Cmd::Folder, "Clips Folder", "", Kind::Plain, true, false),
-        row(Cmd::AutoClip, "Clip My Kills", "", Kind::Switch(s.auto_clip), true, true),
+        // A recording you started runs whatever this says, so it can't be set then.
+        row(Cmd::Pause, "Pause Rec", "", Kind::Switch(s.recording == Recording::Held), s.record.is_none(), true),
+        row(Cmd::AutoClip, "Clip My Kills", "", Kind::Switch(s.auto_clip), true, false),
         row(Cmd::Autostart, "Start with Windows", "", Kind::Switch(s.autostart), true, false),
         row(Cmd::Settings, "Settings", "", Kind::Plain, true, false),
         row(Cmd::Quit, "Quit Rec", "", Kind::Quiet, true, true),
@@ -286,6 +304,13 @@ unsafe fn pick(hwnd: HWND, i: usize) {
         let cmd = r.cmd;
         if let Kind::Switch(on) = r.kind {
             r.kind = Kind::Switch(!on);
+            if cmd == Cmd::Pause {
+                // The header and the save rows follow the switch at once.
+                p.state.recording = if on { Recording::Starting } else { Recording::Held };
+                for (row, fresh) in p.rows.iter_mut().zip(rows(&p.state)) {
+                    row.enabled = fresh.enabled;
+                }
+            }
             drop(guard);
             post(cmd);
             return;
@@ -392,6 +417,52 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+/// How much of the pixel at (x, y) a shape with round ends covers. The shape fills
+/// (0, 0)..(w, h) and its ends are half-circles (a circle when w == h).
+fn pill_cover(x: i32, y: i32, w: f32, h: f32) -> f32 {
+    let r = h / 2.0;
+    let mut inside = 0;
+    for sy in 0..4 {
+        for sx in 0..4 {
+            let (px, py) = (x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0);
+            // Distance from the line down the middle of the shape.
+            let dx = px - px.clamp(r, (w - r).max(r));
+            let dy = py - r;
+            if dx * dx + dy * dy <= r * r {
+                inside += 1;
+            }
+        }
+    }
+    inside as f32 / 16.0
+}
+
+/// Fills a shape with round ends, its edge blended into what's drawn there already.
+unsafe fn pill(mem: HDC, x0: i32, y0: i32, x1: i32, y1: i32, c: Rgb) {
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    // Only the ends are curved: the stretch between them is one rectangle.
+    let cap = ((h + 1) / 2).min(w);
+    unsafe {
+        if w > cap * 2 {
+            fill(mem, x0 + cap, y0, x1 - cap, y1, c);
+        }
+        for y in 0..h {
+            for x in (0..cap).chain((w - cap).max(cap)..w) {
+                let cover = pill_cover(x, y, w as f32, h as f32);
+                if cover >= 0.999 {
+                    SetPixelV(mem, x0 + x, y0 + y, rgb(c));
+                } else if cover > 0.0 {
+                    let under = GetPixel(mem, x0 + x, y0 + y);
+                    let under = ((under & 0xFF) as u8, ((under >> 8) & 0xFF) as u8, ((under >> 16) & 0xFF) as u8);
+                    SetPixelV(mem, x0 + x, y0 + y, rgb(mix(under, c, cover)));
+                }
+            }
+        }
+    }
+}
+
 /// One frame: open (fade + rise), hover glows and switch knobs ease toward where
 /// they should be, the recording square breathes.
 unsafe fn tick(hwnd: HWND) {
@@ -455,12 +526,12 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
             _ if p.state.record.is_some() => mix(base, REC, breathe),
             Recording::On => mix(base, REC, breathe),
             Recording::Starting => mix(base, (226, 176, 92), breathe),
-            Recording::Off | Recording::Paused => (88, 88, 94),
+            Recording::Off | Recording::Paused | Recording::Held => (88, 88, 94),
         };
         for r in brackets {
             rect(r, if p.state.record.is_some() { REC } else { INK });
         }
-        let idle = matches!(p.state.recording, Recording::Off | Recording::Paused) && p.state.record.is_none();
+        let idle = matches!(p.state.recording, Recording::Off | Recording::Paused | Recording::Held) && p.state.record.is_none();
         rect(dot, if idle { (88, 88, 94) } else { mix(base, REC, 0.5 + 0.5 * breathe) });
 
         let tx = px(SIDE) + n + px(12.0);
@@ -492,6 +563,7 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
             Recording::Starting => "Starting".to_string(),
             Recording::Off => "Not Recording".to_string(),
             Recording::Paused => "Paused · Waiting for a Game".to_string(),
+            Recording::Held => "Paused".to_string(),
         };
         let what = wide(&what);
         let mut r = RECT { left: tx + sq + px(8.0), top: mid - px(9.0), right: w - px(SIDE), bottom: mid + px(9.0) };
@@ -529,17 +601,18 @@ unsafe fn draw(mem: HDC, w: i32, h: i32, p: &Panel) {
             let right = w - px(SIDE);
             match row.kind {
                 Kind::Switch(_) => {
-                    // A sharp little switch: track and square knob.
-                    let (tw, th) = (px(26.0), px(14.0));
+                    // The same switch as in Settings: a round track, red when on,
+                    // and a white knob.
+                    let (tw, th) = (px(30.0), px(18.0));
                     let (x0, y0) = (right - tw, (t0 + b0) / 2 - th / 2);
                     let on = p.knob[i];
-                    let track = mix((34, 34, 38), mix(base, REC, 0.42), on);
-                    fill(mem, x0, y0, x0 + tw, y0 + th, track);
-                    fill(mem, x0, y0, x0 + tw, y0 + one, mix(track, (255, 255, 255), 0.08));
-                    let kw = px(10.0);
+                    let dim = if row.enabled { 0.0 } else { 0.55 };
+                    let track = mix(mix((62, 62, 68), mix(base, REC, 0.86), on), base, dim);
+                    pill(mem, x0, y0, x0 + tw, y0 + th, track);
                     let inset = px(2.0);
+                    let kw = th - inset * 2;
                     let kx = x0 + inset + ((tw - kw - inset * 2) as f32 * on) as i32;
-                    fill(mem, kx, y0 + inset, kx + kw, y0 + th - inset, mix((132, 132, 140), INK, on));
+                    pill(mem, kx, y0 + inset, kx + kw, y0 + inset + kw, mix(mix((214, 214, 220), (255, 255, 255), on), base, dim));
                 }
                 _ if !row.hint.is_empty() => {
                     SelectObject(mem, small);
@@ -583,6 +656,9 @@ pub fn render_to_files(dir: &std::path::Path, scale: f32) {
             (state(Recording::On, Some("Valorant"), true, true, Some(754)), Some(2), 1.3),
             (state(Recording::Off, None, false, false, None), Some(7), 0.0),
             (state(Recording::Paused, None, true, true, None), None, 0.0),
+            (state(Recording::Held, None, true, false, None), Some(6), 0.0),
+            // As it usually looks, for the README (no update waiting).
+            (State { update: None, ..state(Recording::On, None, true, true, None) }, Some(0), 0.4),
         ];
         for (i, (st, hover, t)) in cases.into_iter().enumerate() {
             let rows = rows(&st);
@@ -675,10 +751,46 @@ mod tests {
     }
 
     #[test]
+    fn a_round_switch_is_round() {
+        // A 30 x 18 track: square in the middle, nothing in the corners, and a
+        // soft edge where the curve crosses a pixel.
+        assert_eq!(pill_cover(15, 9, 30.0, 18.0), 1.0);
+        assert_eq!(pill_cover(0, 0, 30.0, 18.0), 0.0);
+        assert_eq!(pill_cover(29, 17, 30.0, 18.0), 0.0);
+        assert_eq!(pill_cover(0, 9, 30.0, 18.0), 1.0);
+        let edge = pill_cover(2, 2, 30.0, 18.0);
+        assert!(edge > 0.0 && edge < 1.0, "{edge}");
+        // The same on both ends, and a knob (w == h) is a circle.
+        for y in 0..18 {
+            for x in 0..15 {
+                assert_eq!(pill_cover(x, y, 30.0, 18.0), pill_cover(29 - x, y, 30.0, 18.0));
+            }
+        }
+        let area: f32 = (0..14).flat_map(|y| (0..14).map(move |x| pill_cover(x, y, 14.0, 14.0))).sum();
+        assert!((area - std::f32::consts::PI * 49.0).abs() < 2.0, "{area}");
+    }
+
+    #[test]
     fn commands_round_trip() {
-        for c in [Cmd::Save, Cmd::SaveLong, Cmd::LastClip, Cmd::Open, Cmd::Folder, Cmd::AutoClip, Cmd::Autostart, Cmd::Settings, Cmd::Quit, Cmd::Record, Cmd::Update] {
+        for c in Cmd::ALL {
             assert_eq!(Cmd::from(c as usize), Some(c));
         }
         assert_eq!(Cmd::from(0), None);
+        assert_eq!(Cmd::from(Cmd::Pause as usize + 1), None, "a new command is missing from Cmd::ALL");
+    }
+
+    #[test]
+    fn pausing_turns_saving_off_and_a_recording_locks_the_switch() {
+        let find = |s: &State, cmd| rows(s).into_iter().find(|r| r.cmd == cmd).unwrap();
+        let on = state();
+        assert!(find(&on, Cmd::Save).enabled);
+        assert!(find(&on, Cmd::Pause).kind == Kind::Switch(false) && find(&on, Cmd::Pause).enabled);
+        let held = State { recording: Recording::Held, ..state() };
+        assert!(!find(&held, Cmd::Save).enabled);
+        assert!(find(&held, Cmd::Pause).kind == Kind::Switch(true));
+        // Starting a recording is how you record anyway while paused.
+        assert!(find(&held, Cmd::Record).enabled);
+        let recording = State { record: Some(12), ..state() };
+        assert!(!find(&recording, Cmd::Pause).enabled);
     }
 }

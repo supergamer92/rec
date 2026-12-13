@@ -48,5 +48,8 @@ $setup = Join-Path $root 'dist\Rec-Setup.exe'  # the name update.rs looks for
 Copy-Item (Join-Path $root 'dist\Rec Setup.exe') $setup -Force
 
 if (-not $Notes) { $Notes = "Rec $ver" }
+# FFmpeg is GPL software: say which build is inside and where its source is.
+$ffmpeg = (& (Join-Path $root 'dist\stage\ffmpeg.exe') -version | Select-Object -First 1) -replace ' Copyright.*', ''
+$Notes += "`n`nThe installer includes $ffmpeg (GPL v3 or later). Source code: https://ffmpeg.org/download.html and the site of the build named in that version."
 Invoke-Gh 'upload failed' release create $tag $setup --repo $repo --title "Rec $ver" --notes $Notes
 "Released $tag to https://github.com/$repo/releases/tag/$tag"

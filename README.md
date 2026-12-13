@@ -1,87 +1,130 @@
-# Rec
+<h1><img src="docs/icon.png" width="36" height="36" alt="" align="top"> Rec</h1>
 
-A lightweight replay-buffer clipper for Windows, written in Rust. It sits in the tray, always keeps the last N seconds, and saves them when you press a hotkey (F8 by default).
+A lightweight clipper for Windows. Rec sits in the tray, always keeps the last 30 seconds of your screen, and saves them when you press **F8**. No account, no uploads, nothing running that doesn't need to be.
+
+![The clips window](docs/library.png)
+
+## Download
+
+Get **Rec-Setup.exe** from the [latest release](https://github.com/supergamer92/rec-releases/releases/latest) and run it. It installs for your user only (no admin prompt), starts Rec in the tray and keeps itself up to date.
+
+The installer isn't signed, so Windows SmartScreen will say it doesn't recognise it: choose **More info**, then **Run anyway**.
+
+**You need**
+- Windows 11, or Windows 10 version 2004 or newer, 64-bit. (Rec is developed and tested on Windows 11.)
+- A graphics card with a hardware video encoder. On NVIDIA cards Rec's own recorder does the work; on AMD and Intel cards the bundled FFmpeg records.
+
+To remove it: Settings > Apps > Rec > Uninstall. Your clips stay.
+
+## Using it
+
+| | |
+|---|---|
+| **F8** | Save the last 30 seconds |
+| **F9** | Save a long clip (the last 2 minutes) |
+| **Ctrl+F9** | Start or stop a full recording |
+| Tray icon, left click | Open the clips window |
+| Tray icon, right click | Save, record, pause, settings, quit |
+
+Every key and length can be changed in Settings. Clips go to `Videos\Rec`, in a folder per game.
+
+<img src="docs/tray.png" width="272" alt="The tray menu" align="right">
+
+**Pause Rec** in the tray menu stops recording until you turn it back on, for when you'd rather nothing was kept. **Only While Gaming** in Settings does that by itself whenever no game is running.
+
+`rec.exe --save` saves a clip, `rec.exe --record` starts or stops a recording and `rec.exe --pause` pauses Rec or turns it back on, for a Stream Deck, macro keys or scripts.
+
+<br clear="right">
+
+## What it does
+
+**Capture**
+- A replay buffer with a hotkey, an optional long-clip hotkey, and a record mode that works like OBS. A recording survives settings changes; if Rec crashes or quits mid-recording it's saved the next time it starts; it stops by itself before the disk fills up.
+- Game sound (only the game's, or everything you hear) and optionally your microphone, mixed, or also kept on separate tracks.
+- Follows the game to whichever monitor it's on, and keeps going through fullscreen switches, alt-tabs and resolution changes.
+- A pop-up in the game when a clip is saved, hidden from the capture so it never shows up in a clip.
+
+**Kill clips** (Clip My Kills)
+- Saves the round, or in games without rounds the fight, by itself when you get enough kills in it (2 or more by default). Kills are marked on every clip's timeline, and hover previews start at the first one.
+- Works in Rainbow Six Siege, Valorant, Marvel Rivals, Fortnite, Deadlock and Counter-Strike 2.
+- Rec never touches the game: it reads what's on screen (one small area, a few times a second, only while the game is focused). Counter-Strike 2 reports kills itself through Valve's game state integration, for which Rec adds one config file to CS2's `cfg` folder.
+
+**Clips window**
+- A grid with thumbnails and hover previews, a view per game, Kills and Starred views, search and sorting.
+- A player with frame-accurate trimming and kill markers.
+- **Copy** puts the clip on the clipboard to paste straight into Discord or anywhere else. **Copy for Discord** shrinks it on the graphics card to fit Discord's 10 MB limit first. What you copy carries a small Rec mark in the corner; the saved clip stays clean.
+- Stars (a starred clip is never removed by the storage limit), multi-select, rename, and delete to the Recycle Bin with Undo.
+- **Kill montage**: every kill in the clips you select, back to back in one video.
+
+![Settings](docs/settings.png)
+
+**Everything else**
+- A storage limit that sends the oldest clips to the Recycle Bin.
+- Sounds when you clip and for kills; replace any of them by dropping `saved.wav`, `kill.wav`, `copied.wav` or `error.wav` into `%APPDATA%\Rec\sounds`.
+- If Rec crashes, the crash is logged and recording starts again by itself.
+- Press **?** in the clips window for its keyboard shortcuts.
 
 ## Why it's light
-- **Its own recording engine.** On NVIDIA cards Rec records by itself, inside its one process: Windows.Graphics.Capture hands D3D11 textures straight to NVENC, sound goes through Windows' AAC encoder, and Rec writes the chunks. No ffmpeg running in the background. Pictures and sound are timed from the same clock as they're captured, so they can't drift apart.
-- **GPU capture → GPU encode everywhere else too.** On AMD and Intel cards an ffmpeg child does the same job (`gfxcapture`; Desktop Duplication as a fallback) with AMF/QSV, and it's the fallback if the engine can't start. Raw frames never go through the CPU, and capture keeps going through exclusive fullscreen, alt-tabs and mode switches.
-- **Kill detection without a second capture.** The detectors read their small areas of the screen out of the frames the engine already has, instead of each running an ffmpeg with a screen capture of its own.
-- **Nothing to record, nothing running.** When the screen hasn't changed for a while the engine pauses until it does.
-- **Saving costs nothing.** The buffer is 2 s MPEG-TS chunks already encoded on disk; a clip is a lossless join of the newest ones (no re-encode). Rec writes the MP4 itself, with the index in front so it plays from the web straight away, and the pop-up's thumbnail is the engine's own picture of the screen: nothing is started to save a clip.
-- **Recording costs nothing extra either.** Record mode keeps the buffer's chunks instead of deleting them, so a 2-hour recording uses no more GPU or CPU than the replay buffer.
-- **No UI runtime in the background.** A tray icon and a blocking Win32 message loop. The clips window is a separate process that only exists while it's open.
-- **No orphan processes.** Any ffmpeg Rec starts runs in a kill-on-close Job Object.
 
-Measured in Rainbow Six Siege on an RTX 4060 at 1440p60, game sound and mic on separate tracks, kill detection on, old and new running side by side on the same gameplay:
+- **Its own recorder.** On NVIDIA cards Rec records inside its one process: Windows.Graphics.Capture hands Direct3D textures straight to the card's encoder, sound goes through Windows' AAC encoder, and Rec writes the files. Raw frames never pass through the processor, and no second program runs in the background. Pictures and sound are timed from the same clock as they're captured, so they can't drift apart.
+- **Kill detection without a second capture.** The detectors read their small areas out of the frames the recorder already has.
+- **Nothing to record, nothing running.** When the screen hasn't changed for a while, the recorder waits until it does.
+- **Saving costs nothing.** The buffer is two-second chunks, already encoded, on disk. A clip is a lossless join of the newest ones: no re-encode, and Rec writes the MP4 itself, with its index at the front so it plays from the web straight away.
+- **Recording costs nothing extra.** Record mode keeps the buffer's chunks instead of deleting them, so a two-hour recording uses no more of your PC than the replay buffer does.
+- **No interface running in the background.** A tray icon and a message loop that sleeps. The clips window is a separate process that only exists while it's open.
 
-| | Through ffmpeg (before) | Built-in engine |
+Measured in Rainbow Six Siege on an RTX 4060 at 1440p and 60 fps, with game sound and microphone on separate tracks and kill detection on. "Through FFmpeg" is how Rec recorded before it had its own recorder, running side by side on the same gameplay:
+
+| | Through FFmpeg | Rec's own recorder |
 |---|---|---|
-| Processes | 3 ffmpeg + Rec | Rec |
+| Processes | 3 FFmpeg + Rec | Rec |
 | CPU (of one core) | 19.2% + Rec's own sound capture | 15.7% (13% running alone) |
 | Memory | 511 MB | 272 MB |
-| GPU memory | 345 MB | 191 MB |
+| Graphics memory | 345 MB | 191 MB |
 | Threads | 290 | 31 |
 | Key press to saved clip (10 s clip) | 1.3 to 1.8 s | 0.2 s |
 | Joining 40 s of gameplay (185 MB) | 3.3 to 4.4 s | 0.35 to 0.65 s |
 
-(The two save times were measured separately: the first in the running app on the desktop, the second on chunks recorded in that game.)
+The two save times were measured separately: the first in the running app on the desktop, the second on chunks recorded in that game. Most of what's left is NVIDIA's encoder, Windows' capture and the sound tracks.
 
-Smoothness: on the same 30 s of gameplay the ffmpeg path repeated 17% of its pictures and the engine 9% (the screen is 144 Hz and the game's frames aren't evenly spaced). Placing frames better since then took the engine to under 1% during play: 5 repeats in 22 s where the earlier rule gave 153 on the same frames.
+## Privacy
 
-Most of what's left is NVIDIA's encoder, Windows' capture and the three AAC sound tracks (about a third of the total: one mixed track instead of three saves two thirds of that).
+- Rec has no account and no telemetry, and it never uploads a clip. Clips are files in your Videos folder.
+- The installed Rec asks GitHub a few times a day whether there's a newer version (one small request to `api.github.com`), downloads it if there is, and puts it in while you're away from the PC. **Update Automatically** in Settings turns that off.
+- **Report a Problem** in Settings puts details about your PC, your settings and the end of Rec's log on your clipboard, shows them to you, and opens the report page. Nothing is sent unless you paste it.
+- For Counter-Strike 2, Rec listens on a port on your own PC (`127.0.0.1`) for the game's reports.
 
-## Features
-**Capture**
-- Replay buffer with a hotkey (F8 by default), plus an optional long-clip hotkey (F9, 2 minutes)
-- **Record mode** (Ctrl+F9, the tray, or the clips window's Record button): starts and stops a full recording, like OBS. A recording survives settings changes; if Rec crashes or quits mid-recording, it's saved the next time it starts; it stops by itself before the disk fills up. A resolution change mid-recording carries on in a second file ("part 2").
-- **Only While Gaming** (Settings): pauses everything while no game is running, so the graphics card and disk rest on the desktop
-- Game audio (only the game's, or everything) + optional mic, mixed or also on separate tracks, following device changes; audio is lined up with the first video frame
-- Follows the game to whichever monitor it's on; survives fullscreen switches, UAC and resolution changes without losing the buffer
-- In-game pop-up, hidden from capture so it never shows up in clips
-- `rec.exe --save` saves a clip and `rec.exe --record` starts/stops recording, for Stream Deck, macro keys and scripts
+## If something's wrong
 
-**Kill clips** (Clip My Kills)
-- Saves the round (or, in games without rounds, the fight) by itself when you get enough kills in it (2+ by default), with kill markers on every clip and recording's timeline; hover previews start at the first kill
-- **Rainbow Six Siege:** kills are double-checked (red hit marker, +100 in the score feed, the "Kill" label, and a new row in the kill feed)
-- **Valorant:** your kill-feed rows (the gold-edged ones)
-- **Marvel Rivals:** your kill-feed rows (the white ones)
-- **Fortnite:** the "ELIMINATION!" banner (knocks, assists and team wipes don't count)
-- **Deadlock:** the red "KILL" medallion over the crosshair (assists don't count)
-- **Counter-Strike 2:** straight from the game (Valve's game state integration; Rec adds its config file to CS2's cfg folder)
-- Screen-watched games are looked at only while they're focused: one small area, a few times a second
+- **Clips look washed out.** Windows HDR is on for that screen. Turn it off in Display Settings while you play (Settings in Rec tells you when this is the case).
+- **A recording looks or sounds wrong on an NVIDIA card.** Settings > Capture > Recorder > ffmpeg switches from Rec's own recorder to FFmpeg. Please report it too.
+- **"Not recording" in the clips window.** Rec isn't running: press Start there, or start Rec from the Start menu.
+- **Nothing saves on the desktop.** With Only While Gaming on, Rec records only while a game is running.
+- **Anything else.** Settings > Help > Report a Problem. The log is at `%APPDATA%\Rec\rec.log`, and settings are in `%APPDATA%\Rec\config.toml`.
 
-**Clips window** (tray icon → left-click)
-- Grid with thumbnails and hover previews, filter by game, Kills and Starred views, search, sort
-- Player with frame-accurate trim, kill markers, ambient light behind the video
-- **Copy** (paste straight into Discord) and **Copy for Discord** (shrunk on the GPU to fit the 10 MB free limit). What you copy gets a small logo in the corner; saved clips stay clean. Copies are made ahead of time where possible, so they're usually instant. Nothing is uploaded.
-- **Stars:** starred clips are never deleted by the storage limit
-- **Select several clips** (Ctrl/Shift+click, Ctrl+A) to star, delete or turn into a montage
-- **Kill montage:** every kill in the chosen clips, a few seconds before to just after, back to back in one video (with its own kill markers)
-- Rename, delete to the Recycle Bin with Undo, and a full settings page
+## Building it yourself
 
-**Everything else**
-- Sounds (CC0 recordings) when you clip, for kills, and when something is copied; swap any of them by dropping `saved.wav` / `kill.wav` / `copied.wav` / `error.wav` into `%APPDATA%\Rec\sounds`
-- Storage limit (oldest clips go to the Recycle Bin, starred ones never)
-- Crash safety: a crash is logged and recording restarts by itself
-- Per-user installer (`tools/package.ps1` → `dist\Rec Setup.exe`, no admin prompt), uninstall from Settings > Apps (keeps your clips)
+You need [Rust](https://rustup.rs) (stable, the MSVC toolchain) and `ffmpeg.exe` 8.0 or newer on your PATH.
 
-## Use
 ```
 cargo build --release
 target\release\rec.exe
 ```
-Needs `ffmpeg.exe` (8.0+ for `gfxcapture`; 6.1+ works with Desktop Duplication) next to `rec.exe` or on PATH: it makes the clips window's thumbnails, trims, Discord copies and smaller clips, and on non-NVIDIA cards it records and joins the clips. `tools/package.ps1` builds the installer with ffmpeg inside. `engine = "ffmpeg"` in the settings file turns the built-in engine off.
-Clips go to `%USERPROFILE%\Videos\Rec`. Settings are in `%APPDATA%\Rec\config.toml` (hotkey, clip length, fps, encoder, quality, monitor, audio). The log is in `%APPDATA%\Rec\rec.log`.
 
-## Layout
-- `engine/`: the built-in recorder. `capture.rs` (Windows.Graphics.Capture), `nvenc.rs` (NVIDIA's encoder, called directly), `aac.rs` (Windows' AAC encoder), `ts.rs` (MPEG-TS writer), `join.rs` (chunks to MP4, for saving), `tap.rs` (screen areas for the kill detectors, the pop-up's thumbnail), `mod.rs` (the timeline: which frame goes where, chunks, pausing)
-- `recorder.rs`: starts and watches whichever is recording (engine or ffmpeg), the ffmpeg pipeline, encoder auto-detect (NVENC → AMF → QSV → x264)
-- `buffer.rs`: rolling chunk buffer, clip saving and record mode
-- `audio.rs`: WASAPI loopback and mic, the mixer, plus (for the ffmpeg path) a clock-driven feeder that pads silence so A/V stays in sync
-- `sounds.rs`: embedded sound effects, played from memory with PlaySound
-- `monitor.rs`: Hear My Mic (live mic playback + level meter)
-- `autoclip.rs`: kill clips (rounds and fights); `games.rs`: which games and how each one's kills are spotted; `killfeed.rs`: Siege's; `cs2.rs`: Counter-Strike 2's game state integration
-- `markers.rs`: kill markers and stars, kept in small JSON indexes next to the settings
-- `clips.rs`, `library.rs`, `ui/library.html`: the clips window (copies, trims, montages)
-- `install.rs`: the self-extracting installer and uninstaller
-- `main.rs`: tray, hotkey, message loop
+FFmpeg makes the clips window's thumbnails, trims, Discord copies and smaller clips, and on AMD and Intel cards it records and joins the clips.
+
+| | |
+|---|---|
+| `cargo test` | The tests. Many need a real screen, a sound device and FFmpeg, and the recorder's need an NVIDIA card |
+| `tools\package.ps1` | Builds the installer, `dist\Rec Setup.exe`, with FFmpeg inside |
+| `tools\release.ps1` | Publishes the installer as a GitHub release, which installed copies update from |
+| `tools\notices.ps1` | Rewrites `THIRD-PARTY-NOTICES.md` after dependencies change |
+| `tools\screenshots.ps1` | Retakes this page's pictures of the clips window, with a made-up library |
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is laid out.
+
+## Licence
+
+Rec is released under the [MIT License](LICENSE). It's built with other people's work, listed with their licences in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and in Settings > About > Acknowledgements. The installer includes a build of [FFmpeg](https://ffmpeg.org), which is licensed under the GPL and runs as a separate program.
+
+Rec isn't affiliated with or endorsed by the makers of any game or app named here.

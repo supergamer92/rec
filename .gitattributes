@@ -1,0 +1,14 @@
+* text=auto
+
+*.rs text
+*.toml text
+*.md text
+*.html text
+*.js text
+*.ps1 text
+*.yml text
+*.svg text
+
+*.png binary
+*.ico binary
+*.wav binary

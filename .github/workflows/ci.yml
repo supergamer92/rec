@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep build output between runs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Build the tests
+        run: cargo test --locked --no-run
+
+      # Most tests need a real screen, a sound device, FFmpeg or an NVIDIA card,
+      # which this machine doesn't have (see CONTRIBUTING.md). These need nothing.
+      - name: Run the tests that need no hardware
+        run: cargo test --locked -- engine::ts::tests traymenu::tests update::tests
+
+      - name: Third-party notices are up to date
+        shell: pwsh
+        run: ./tools/notices.ps1 -Check

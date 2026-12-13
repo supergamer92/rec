@@ -2,7 +2,7 @@
 //! it. Which games, and how each one's kills are spotted: see `games`. Siege's
 //! detector lives here and in `killfeed`:
 //!
-//! Rainbow Six Siege has no event API, so (like Medal) we look at the screen, and
+//! Rainbow Six Siege has no event API, so we look at the screen, and
 //! every kill is double-checked (see `killfeed`): two of the red kill marker on the
 //! crosshair, the "+100" in the score feed and the "Kill" under it must agree. While
 //! Siege is the focused window we watch two small areas: the crosshair square (64x64

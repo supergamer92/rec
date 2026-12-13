@@ -45,11 +45,20 @@ pub fn autostart_enabled() -> bool {
 
 /// A text value under HKEY_CURRENT_USER.
 pub fn user_reg_string(key: &str, name: &str) -> Option<String> {
+    reg_string(HKEY_CURRENT_USER, key, name)
+}
+
+/// A text value under HKEY_LOCAL_MACHINE.
+pub fn machine_reg_string(key: &str, name: &str) -> Option<String> {
+    reg_string(windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE, key, name)
+}
+
+fn reg_string(root: windows_sys::Win32::System::Registry::HKEY, key: &str, name: &str) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut len = (buf.len() * 2) as u32;
     let ok = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             wide(key).as_ptr(),
             wide(name).as_ptr(),
             RRF_RT_REG_SZ,
@@ -234,4 +243,148 @@ pub fn free_space(path: &std::path::Path) -> Option<u64> {
         windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
     };
     (ok != 0).then_some(free)
+}
+
+/// Puts text on the clipboard.
+pub fn copy_text(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    let w = wide(text);
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if mem.is_null() {
+            return false;
+        }
+        let p = GlobalLock(mem) as *mut u16;
+        if p.is_null() {
+            GlobalFree(mem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+        GlobalUnlock(mem);
+        // Another program can have the clipboard open for a moment.
+        let mut open = false;
+        for _ in 0..10 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                open = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !open {
+            GlobalFree(mem);
+            return false;
+        }
+        EmptyClipboard();
+        let ok = !SetClipboardData(CF_UNICODETEXT, mem as _).is_null();
+        CloseClipboard();
+        if !ok {
+            GlobalFree(mem);
+        }
+        ok
+    }
+}
+
+/// Windows' own folder picker, set up but not shown yet.
+fn folder_dialog(title: &str, start: &std::path::Path) -> windows::core::Result<windows::Win32::UI::Shell::IFileOpenDialog> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName};
+    use windows::core::HSTRING;
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+        dialog.SetTitle(&HSTRING::from(title))?;
+        // Open where the setting points now, if that folder is there.
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_os_str()), None) {
+            let _ = dialog.SetFolder(&item);
+        }
+        Ok(dialog)
+    }
+}
+
+fn item_path(item: &windows::Win32::UI::Shell::IShellItem) -> windows::core::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
+    unsafe {
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(name.as_wide()));
+        CoTaskMemFree(Some(name.0 as _));
+        Ok(path)
+    }
+}
+
+/// Asks for a folder, over the window `owner`. None when it's cancelled. Blocks
+/// until the dialog closes, so call it off the UI thread.
+pub fn pick_folder(owner: isize, title: &str, start: &std::path::Path) -> anyhow::Result<Option<std::path::PathBuf>> {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let picked = (|| -> anyhow::Result<Option<std::path::PathBuf>> {
+            let dialog = folder_dialog(title, start)?;
+            match dialog.Show(Some(HWND(owner as _))) {
+                Ok(()) => Ok(Some(item_path(&dialog.GetResult()?)?)),
+                Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        })();
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        picked
+    }
+}
+
+/// Only ever a web address: opening one must not be a way to run a file.
+fn web_address(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.contains(['"', ' ', '\\']))
+}
+
+/// Opens a web page in your browser.
+pub fn open_url(url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    if !web_address(url) {
+        return;
+    }
+    let (verb, url) = (wide("open"), wide(url));
+    unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_folder_picker_starts_where_the_setting_points() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+        use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS};
+        let dir = std::env::temp_dir().join(format!("rec_pick_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Everything but showing it (that needs a person).
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            {
+                let dialog = super::folder_dialog("Save Clips To", &dir).unwrap();
+                let options = dialog.GetOptions().unwrap();
+                assert!(options.contains(FOS_PICKFOLDERS) && options.contains(FOS_FORCEFILESYSTEM));
+                let at = super::item_path(&dialog.GetFolder().unwrap()).unwrap();
+                assert_eq!(std::fs::canonicalize(at).unwrap(), std::fs::canonicalize(&dir).unwrap());
+                // A folder that isn't there doesn't stop the dialog from being made.
+                super::folder_dialog("Save Clips To", &dir.join("missing")).unwrap();
+            }
+            if com.is_ok() {
+                CoUninitialize();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_web_addresses_are_opened() {
+        assert!(super::web_address(crate::update::ISSUES));
+        for no in ["C:\\Windows\\System32\\calc.exe", "file:///C:/Windows/System32/calc.exe", "http://example.com", "https://", "https://a b", "calc"] {
+            assert!(!super::web_address(no), "{no}");
+        }
+    }
 }

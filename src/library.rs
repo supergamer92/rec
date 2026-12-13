@@ -1,10 +1,10 @@
-//! The clips window (`clipr.exe --library`).
+//! The clips window (`rec.exe --library`).
 //!
 //! Runs as its own process so it costs nothing until you open it: close the window
 //! and the process, and the WebView2 engine with it, is gone. The recorder process
 //! never loads any of this.
 //!
-//! Plumbing: the UI (ui/library.html) is served from a private `clipr://` protocol,
+//! Plumbing: the UI (ui/library.html) is served from a private `rec://` protocol,
 //! which also streams clip files with HTTP range support so seeking is instant.
 //! JS talks to Rust with `window.ipc.postMessage({id, cmd, args})`; Rust answers
 //! by calling `__reply(id, data, error)` in the page.
@@ -27,6 +27,8 @@ use wry::http::{Request, Response, StatusCode, header};
 const TITLE: &str = crate::config::APP_NAME;
 const HTML: &str = include_str!("../ui/library.html");
 const CHUNK: u64 = 4 << 20;
+/// Other people's software in Rec, with their licences (Settings shows it).
+const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.md");
 
 enum UserEvent {
     Js(String),
@@ -44,6 +46,8 @@ struct Shared {
     thumb_worker: Mutex<bool>,
     /// "Hear my mic" playback, while switched on in Settings.
     monitor: Mutex<Option<crate::monitor::Monitor>>,
+    /// The window, for dialogs that open over it.
+    hwnd: std::sync::atomic::AtomicIsize,
 }
 
 pub fn run() -> Result<()> {
@@ -62,6 +66,7 @@ pub fn run() -> Result<()> {
         thumb_pending: Mutex::new(HashSet::new()),
         thumb_worker: Mutex::new(false),
         monitor: Mutex::new(None),
+        hwnd: Default::default(),
     });
     let _ = std::fs::create_dir_all(&cfg.output_dir);
 
@@ -99,6 +104,10 @@ pub fn run() -> Result<()> {
     }
     let window = builder.build(&event_loop)?;
     native_chrome(&window);
+    {
+        use tao::platform::windows::WindowExtWindows;
+        shared.hwnd.store(window.hwnd() as isize, std::sync::atomic::Ordering::Relaxed);
+    }
     if !selftest {
         // Fallback in case the page never says it's ready.
         let proxy = proxy.clone();
@@ -464,7 +473,9 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                 "hotkey": cfg.hotkey,
                 "clipSeconds": cfg.clip_seconds,
                 "recordHotkey": cfg.record_hotkey,
+                "longHotkey": cfg.long_hotkey,
                 "running": recorder_running(),
+                "paused": recorder_status().is_some_and(|s| s.state == "paused"),
                 "recording": recording_json(),
                 "update": crate::update::ready().filter(|_| crate::update::installed()).map(|r| r.version),
             }))
@@ -575,8 +586,33 @@ fn dispatch(shared: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, cmd: &str, 
                 "installed": crate::update::installed(),
                 "update": crate::update::ready().map(|r| r.version),
                 "logDir": crate::config::app_dir(),
+                "monitors": crate::game::outputs(),
+                "usage": usage_json(&cfg.output_dir),
+                "status": recorder_status().map(|s| s.describe()),
+                // Rec's own recorder works on this PC (otherwise ffmpeg records).
+                "engine": crate::engine::supported(),
             }))
         }
+        "usage" => Ok(usage_json(&PathBuf::from(args["path"].as_str().context("missing path")?))),
+        "browse" => {
+            // Windows' folder picker, over this window. Null when it's cancelled.
+            let start = PathBuf::from(args["path"].as_str().unwrap_or(""));
+            let owner = shared.hwnd.load(std::sync::atomic::Ordering::Relaxed);
+            let picked = crate::winutil::pick_folder(owner, "Save Clips To", &start)?;
+            Ok(json!(picked.map(|p| p.to_string_lossy().into_owned())))
+        }
+        "report" => {
+            // What a problem report needs, put on the clipboard and shown first.
+            let text = crate::diag::report();
+            let testing = cfg!(debug_assertions) && std::env::var_os("CLIPR_SELFTEST").is_some();
+            let copied = testing || crate::winutil::copy_text(&text);
+            Ok(json!({ "text": text, "copied": copied }))
+        }
+        "openIssues" => {
+            crate::winutil::open_url(crate::update::ISSUES);
+            Ok(Value::Null)
+        }
+        "licenses" => Ok(json!(NOTICES)),
         "onboarded" => {
             // The welcome tour has been seen (or skipped): don't show it again.
             std::fs::create_dir_all(crate::config::app_dir())?;
@@ -679,6 +715,19 @@ fn recording_json() -> Value {
         Some(r) => json!({ "elapsed": r.elapsed().as_secs(), "app": r.app }),
         None => Value::Null,
     }
+}
+
+/// What the running Rec says it's doing (nothing if it isn't running).
+fn recorder_status() -> Option<crate::diag::Status> {
+    crate::diag::get().filter(|_| recorder_running())
+}
+
+/// How much the clips in `root` take, and what's left on that drive.
+fn usage_json(root: &Path) -> Value {
+    let (clips, bytes) = clips::usage(root);
+    // A folder that doesn't exist yet: ask about the nearest one that does.
+    let free = root.ancestors().find(|p| p.exists()).and_then(crate::winutil::free_space);
+    json!({ "clips": clips, "bytes": bytes, "free": free })
 }
 
 fn onboarded_flag() -> PathBuf {

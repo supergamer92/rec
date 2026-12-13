@@ -286,11 +286,31 @@ impl Follow {
     }
 }
 
-/// Paused because no game is running (record_only_in_games).
+/// Not recording because no game is running (record_only_in_games), or because
+/// you paused Rec.
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// Paused by you, from the tray. Lasts until you turn it off or Rec quits.
+static USER_PAUSED: AtomicBool = AtomicBool::new(false);
 
 pub fn paused() -> bool {
-    PAUSED.load(Ordering::Relaxed)
+    PAUSED.load(Ordering::Relaxed) || USER_PAUSED.load(Ordering::Relaxed)
+}
+
+pub fn user_paused() -> bool {
+    USER_PAUSED.load(Ordering::Relaxed)
+}
+
+pub fn set_user_paused(on: bool) {
+    USER_PAUSED.store(on, Ordering::Relaxed);
+}
+
+/// Why nothing is being recorded.
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    /// You paused Rec.
+    User,
+    /// No game is running.
+    Game,
 }
 
 /// Is a game running? One counts from when it's fullscreen and focused until its
@@ -342,26 +362,45 @@ pub fn supervise(
     let mut native = native_engine(&cfg, &encoder);
     let mut native_fails = 0u32;
     PAUSED.store(false, Ordering::Relaxed);
-    let gated = |gate: &mut GameGate| cfg.record_only_in_games && buffer.recording().is_none() && !gate.tick();
+    // A recording you started always runs, whatever is paused.
+    let held = |gate: &mut GameGate| {
+        if buffer.recording().is_some() {
+            None
+        } else if user_paused() {
+            Some(Hold::User)
+        } else {
+            (cfg.record_only_in_games && !gate.tick()).then_some(Hold::Game)
+        }
+    };
+    let mut holding: Option<Hold> = None;
     while !stop.load(Ordering::Relaxed) {
-        if gated(&mut gate) {
-            if !PAUSED.swap(true, Ordering::Relaxed) {
-                crate::log!("no game running: recording paused");
-                // What's left is from the last game; a clip must not join it to the next.
+        if let Some(hold) = held(&mut gate) {
+            PAUSED.store(true, Ordering::Relaxed);
+            if holding != Some(hold) {
+                holding = Some(hold);
+                let (why, state) = match hold {
+                    Hold::User => ("paused from the tray", "paused"),
+                    Hold::Game => ("no game running: recording paused", "waiting"),
+                };
+                crate::log!("{why}");
+                // What's left is from before; a clip must not join it to what comes next.
                 buffer.drop_before(buffer.next_index());
+                crate::diag::set(crate::diag::Status { state: state.into(), ..Default::default() });
             }
-            std::thread::sleep(Duration::from_secs(1));
+            // Your own switch should answer quickly; looking for a game can take its time.
+            std::thread::sleep(Duration::from_millis(if hold == Hold::User { 200 } else { 1000 }));
             continue;
         }
-        if PAUSED.swap(false, Ordering::Relaxed) {
-            crate::log!("game running: recording");
+        PAUSED.store(false, Ordering::Relaxed);
+        if let Some(hold) = holding.take() {
+            crate::log!("{}", if hold == Hold::User { "pause is off: recording" } else { "game running: recording" });
         }
         let start_index = buffer.next_index();
         let capture_lost = Arc::new(AtomicBool::new(false));
         let feeder_stop = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let mut runner = if native {
-            let Some((hmon, _, _)) = crate::game::output_monitor(output) else {
+            let Some((hmon, width, height)) = crate::game::output_monitor(output) else {
                 crate::log!("monitor {output} not found");
                 output = cfg.monitor;
                 std::thread::sleep(Duration::from_secs(2));
@@ -378,6 +417,15 @@ pub fn supervise(
             let engine = crate::engine::Engine::start(params, buffer.dir.clone(), start_index, audio.clone());
             buffer.set_engine(Some(engine.control()));
             crate::log!("recording monitor {output} with the built-in engine");
+            crate::diag::set(crate::diag::Status {
+                state: "recording".into(),
+                recorder: "engine".into(),
+                encoder: encoder.clone(),
+                monitor: output,
+                width: width as u32,
+                height: height as u32,
+                fps: cfg.fps,
+            });
             Runner::Native(engine)
         } else {
         buffer.recorded_by_ffmpeg();
@@ -399,6 +447,16 @@ pub fn supervise(
         };
         job.assign(&child);
         crate::log!("recording monitor {output} with {encoder}");
+        let (width, height) = crate::game::output_monitor(output).map_or((0, 0), |m| (m.1 as u32, m.2 as u32));
+        crate::diag::set(crate::diag::Status {
+            state: "recording".into(),
+            recorder: "ffmpeg".into(),
+            encoder: encoder.clone(),
+            monitor: output,
+            width,
+            height,
+            fps: cfg.fps,
+        });
 
         if let Some(stderr) = child.stderr.take() {
             let lost = capture_lost.clone();
@@ -510,7 +568,7 @@ pub fn supervise(
                     break Some(Restart::Failed("capture stalled".into()));
                 }
 
-                if gated(&mut gate) {
+                if held(&mut gate).is_some() {
                     runner.kill();
                     break Some(Restart::Idle);
                 }
