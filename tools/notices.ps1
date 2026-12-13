@@ -137,7 +137,21 @@ while ($stack.Count) {
         if ($normal.Count -and $linked.Add($dep.pkg)) { $stack.Push($dep.pkg) }
     }
 }
-$crates = $linked | ForEach-Object { $packages[$_] } | Sort-Object name, version
+
+# Sorted by plain character codes: Sort-Object follows the language settings, which
+# put "-" and "_" in a different order in Windows PowerShell and PowerShell 7, and
+# then the file would differ between a PC and the build machine.
+function Sort-Plain($items, [scriptblock]$key) {
+    $sorted = @($items | Where-Object { $null -ne $_ })  # nothing in gives nothing out
+    if ($sorted.Count -lt 2) { return $sorted }
+    $keys = [string[]]@($sorted | ForEach-Object $key)
+    # The positions are sorted along with the keys (PowerShell hands .NET a copy of
+    # an array of objects, so sorting the items themselves would do nothing).
+    $order = [int[]](0..($sorted.Count - 1))
+    [Array]::Sort($keys, $order, [StringComparer]::Ordinal)
+    $order | ForEach-Object { $sorted[$_] }
+}
+$crates = Sort-Plain ($linked | ForEach-Object { $packages[$_] }) { "$($_.name) $($_.version)" }
 
 function Get-LicenceTitle([string]$text, [string]$file) {
     if ($file -match '\.spdx$') { return 'Licence summary (SPDX)' }
@@ -184,7 +198,7 @@ foreach ($c in $crates) {
     if ($c.repository) { $line += ", $($c.repository)" }
     [void]$list.Append($line).Append("`n")
     $dir = Split-Path $c.manifest_path
-    $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|UNLICENSE|NOTICE|COPYRIGHT)' } | Sort-Object Name)
+    $files = @(Sort-Plain (Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|UNLICENSE|NOTICE|COPYRIGHT)' }) { $_.Name })
     $found = @($files | ForEach-Object { @{ Name = $_.Name; Text = [IO.File]::ReadAllText($_.FullName) } })
     if (-not $found.Count) {
         if ($c.license -notmatch '\bMIT\b') { throw "$($c.name) $($c.version) has no licence file and isn't offered under MIT: add its licence by hand" }
@@ -217,7 +231,16 @@ $new = $out.ToString()
 
 if ($Check) {
     $old = if (Test-Path $target) { [IO.File]::ReadAllText($target) -replace "`r`n?", "`n" } else { '' }
-    if ($old -ne $new) { throw 'THIRD-PARTY-NOTICES.md is out of date: run tools\notices.ps1' }
+    if (-not [string]::Equals($old, $new, [StringComparison]::Ordinal)) {
+        # Say where, so a difference that isn't a changed dependency can be found.
+        $a = $old -split "`n"; $b = $new -split "`n"
+        $i = 0
+        while ($i -lt $a.Count -and $i -lt $b.Count -and [string]::Equals($a[$i], $b[$i], [StringComparison]::Ordinal)) { $i++ }
+        "First difference at line $($i + 1) ($($a.Count) lines in the file, $($b.Count) expected):"
+        "  in the file: $(if ($i -lt $a.Count) { $a[$i] } else { '(the end)' })"
+        "  expected:    $(if ($i -lt $b.Count) { $b[$i] } else { '(the end)' })"
+        throw 'THIRD-PARTY-NOTICES.md is out of date: run tools\notices.ps1'
+    }
     'THIRD-PARTY-NOTICES.md is up to date'
 } else {
     [IO.File]::WriteAllText($target, $new, (New-Object Text.UTF8Encoding $false))

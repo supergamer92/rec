@@ -180,14 +180,13 @@ each licence follows the list.
 - **unicode-ident** 1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0, https://github.com/dtolnay/unicode-ident
 - **unicode-segmentation** 1.13.3: MIT OR Apache-2.0, https://github.com/unicode-rs/unicode-segmentation
 - **url** 2.5.9: MIT OR Apache-2.0, https://github.com/servo/rust-url
-- **utf_types** 1.0.0: Apache-2.0 OR MIT, https://github.com/hsivonen/utf_types
 - **utf8_iter** 1.1.0: Apache-2.0 OR MIT, https://github.com/hsivonen/utf8_iter
+- **utf_types** 1.0.0: Apache-2.0 OR MIT, https://github.com/hsivonen/utf_types
 - **webview2-com** 0.39.1: MIT, https://github.com/wravery/webview2-rs
 - **webview2-com-macros** 0.8.1: MIT, https://github.com/wravery/webview2-rs
 - **webview2-com-sys** 0.39.1: MIT, https://github.com/wravery/webview2-rs
 - **windows** 0.54.0: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **windows** 0.62.2: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
-- **windows_x86_64_msvc** 0.52.6: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **windows-collections** 0.3.2: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **windows-core** 0.54.0: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **windows-core** 0.62.2: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
@@ -204,6 +203,7 @@ each licence follows the list.
 - **windows-targets** 0.52.6: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **windows-threading** 0.2.1: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **windows-version** 0.1.7: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
+- **windows_x86_64_msvc** 0.52.6: MIT OR Apache-2.0, https://github.com/microsoft/windows-rs
 - **winnow** 1.0.5: MIT, https://github.com/winnow-rs/winnow
 - **writeable** 0.6.4: Unicode-3.0, https://github.com/unicode-org/icu4x
 - **wry** 0.58.2: Apache-2.0 OR MIT, https://github.com/tauri-apps/wry
@@ -661,7 +661,7 @@ END OF TERMS AND CONDITIONS
 
 ### Apache License 2.0
 
-Used by: bitflags 2.13.2, cfg-if 1.0.5, cpal 0.15.3, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, displaydoc 0.2.7, equivalent 1.0.3, flate2 1.1.11, form_urlencoded 1.2.3, global-hotkey 0.11.0, hashbrown 0.17.2, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, keyboard-types 0.8.3, lock_api 0.4.14, log 0.4.35, lzma-rust2 0.26.0, muda 0.22.2, num-traits 0.2.19, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.18.1, scopeguard 1.2.0, smallvec 1.16.6, stable_deref_trait 1.2.1, tray-icon 0.28.0, unicode-segmentation 1.13.3, url 2.5.9, utf_types 1.0.0, utf8_iter 1.1.0, wry 0.58.2.
+Used by: bitflags 2.13.2, cfg-if 1.0.5, cpal 0.15.3, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, displaydoc 0.2.7, equivalent 1.0.3, flate2 1.1.11, form_urlencoded 1.2.3, global-hotkey 0.11.0, hashbrown 0.17.2, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, keyboard-types 0.8.3, lock_api 0.4.14, log 0.4.35, lzma-rust2 0.26.0, muda 0.22.2, num-traits 0.2.19, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.18.1, scopeguard 1.2.0, smallvec 1.16.6, stable_deref_trait 1.2.1, tray-icon 0.28.0, unicode-segmentation 1.13.3, url 2.5.9, utf8_iter 1.1.0, utf_types 1.0.0, wry 0.58.2.
 
 ````text
 Apache License
@@ -2895,32 +2895,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-### Licence summary (SPDX)
-
-Used by: global-hotkey 0.11.0.
-
-````text
-SPDXVersion: SPDX-2.1
-DataLicense: CC0-1.0
-PackageName: global-hotkey
-DataFormat: SPDXRef-1
-PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
-PackageHomePage: https://tauri.app
-PackageLicenseDeclared: Apache-2.0
-PackageLicenseDeclared: MIT
-PackageCopyrightText: 2020-2022, The Tauri Programme in the Commons Conservancy
-PackageSummary: <text>Menu Utilities for Desktop Applications.
-                </text>
-PackageComment: <text>The package includes the following libraries; see
-Relationship information.
-                </text>
-Created: 2022-12-05T09:00:00Z
-PackageDownloadLocation: git://github.com/tauri-apps/global-hotkey
-PackageDownloadLocation: git+https://github.com/tauri-apps/global-hotkey.git
-PackageDownloadLocation: git+ssh://github.com/tauri-apps/global-hotkey.git
-Creator: Person: Daniel Thompson-Yvetot
-````
-
 ### MIT License
 
 Used by: global-hotkey 0.11.0, muda 0.22.2, tray-icon 0.28.0.
@@ -2947,6 +2921,32 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+````
+
+### Licence summary (SPDX)
+
+Used by: global-hotkey 0.11.0.
+
+````text
+SPDXVersion: SPDX-2.1
+DataLicense: CC0-1.0
+PackageName: global-hotkey
+DataFormat: SPDXRef-1
+PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
+PackageHomePage: https://tauri.app
+PackageLicenseDeclared: Apache-2.0
+PackageLicenseDeclared: MIT
+PackageCopyrightText: 2020-2022, The Tauri Programme in the Commons Conservancy
+PackageSummary: <text>Menu Utilities for Desktop Applications.
+                </text>
+PackageComment: <text>The package includes the following libraries; see
+Relationship information.
+                </text>
+Created: 2022-12-05T09:00:00Z
+PackageDownloadLocation: git://github.com/tauri-apps/global-hotkey
+PackageDownloadLocation: git+https://github.com/tauri-apps/global-hotkey.git
+PackageDownloadLocation: git+ssh://github.com/tauri-apps/global-hotkey.git
+Creator: Person: Daniel Thompson-Yvetot
 ````
 
 ### MIT License
@@ -4489,65 +4489,6 @@ DEALINGS IN THE SOFTWARE.
 
 ### Apache License 2.0
 
-Used by: utf_types 1.0.0.
-
-````text
-Copyright Mozilla Foundation
-
-Licensed under the Apache License (Version 2.0), or the MIT license,
-(the "Licenses") at your option. You may not use this file except in
-compliance with one of the Licenses. You may obtain copies of the
-Licenses at:
-
-   https://www.apache.org/licenses/LICENSE-2.0
-   https://opensource.org/licenses/MIT
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the Licenses is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the Licenses for the specific language governing permissions and
-limitations under the Licenses.
-
---
-
-Test code is dedicated to the Public Domain when so designated (see
-the individual files for PD/CC0-dedicated sections).
-````
-
-### MIT License
-
-Used by: utf_types 1.0.0, utf8_iter 1.1.0.
-
-````text
-Copyright Mozilla Foundation
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-````
-
-### Apache License 2.0
-
 Used by: utf8_iter 1.1.0.
 
 ````text
@@ -4593,6 +4534,65 @@ Except as otherwise noted (below and/or in individual files), Rust is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+````
+
+### MIT License
+
+Used by: utf8_iter 1.1.0, utf_types 1.0.0.
+
+````text
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+````
+
+### Apache License 2.0
+
+Used by: utf_types 1.0.0.
+
+````text
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
+
+--
+
+Test code is dedicated to the Public Domain when so designated (see
+the individual files for PD/CC0-dedicated sections).
 ````
 
 ### MIT License
@@ -4675,7 +4675,7 @@ SOFTWARE.
 
 ### Apache License 2.0
 
-Used by: windows 0.54.0, windows 0.62.2, windows_x86_64_msvc 0.52.6, windows-collections 0.3.2, windows-core 0.54.0, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.1.2, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7.
+Used by: windows 0.54.0, windows 0.62.2, windows-collections 0.3.2, windows-core 0.54.0, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.1.2, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6.
 
 ````text
 Apache License
@@ -4883,7 +4883,7 @@ Apache License
 
 ### MIT License
 
-Used by: windows 0.54.0, windows 0.62.2, windows_x86_64_msvc 0.52.6, windows-collections 0.3.2, windows-core 0.54.0, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.1.2, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7.
+Used by: windows 0.54.0, windows 0.62.2, windows-collections 0.3.2, windows-core 0.54.0, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.1.2, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6.
 
 ````text
 MIT License
@@ -4907,33 +4907,6 @@ MIT License
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
-````
-
-### Licence summary (SPDX)
-
-Used by: wry 0.58.2.
-
-````text
-SPDXVersion: SPDX-2.1
-DataLicense: CC0-1.0
-PackageName: wry
-DataFormat: SPDXRef-1
-PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
-PackageHomePage: https://tauri.app
-PackageLicenseDeclared: Apache-2.0
-PackageLicenseDeclared: MIT
-PackageCopyrightText: 2020-2023, The Tauri Programme in the Commons Conservancy
-PackageSummary: <text>Wry is the official, rust-based webview
-windowing service for Tauri.
-                </text>
-PackageComment: <text>The package includes the following libraries; see
-Relationship information.
-                </text>
-Created: 2020-05-20T09:00:00Z
-PackageDownloadLocation: git://github.com/tauri-apps/wry
-PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
-PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
-Creator: Person: Daniel Thompson-Yvetot
 ````
 
 ### MIT License
@@ -4962,6 +4935,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+````
+
+### Licence summary (SPDX)
+
+Used by: wry 0.58.2.
+
+````text
+SPDXVersion: SPDX-2.1
+DataLicense: CC0-1.0
+PackageName: wry
+DataFormat: SPDXRef-1
+PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
+PackageHomePage: https://tauri.app
+PackageLicenseDeclared: Apache-2.0
+PackageLicenseDeclared: MIT
+PackageCopyrightText: 2020-2023, The Tauri Programme in the Commons Conservancy
+PackageSummary: <text>Wry is the official, rust-based webview
+windowing service for Tauri.
+                </text>
+PackageComment: <text>The package includes the following libraries; see
+Relationship information.
+                </text>
+Created: 2020-05-20T09:00:00Z
+PackageDownloadLocation: git://github.com/tauri-apps/wry
+PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
+PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
+Creator: Person: Daniel Thompson-Yvetot
 ````
 
 ### zlib License
