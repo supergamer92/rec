@@ -1,5 +1,6 @@
-//! The rolling "replay buffer": ffmpeg writes numbered .ts chunks into a temp folder,
-//! we delete old ones, and saving a clip is a lossless concat of the newest chunks.
+//! The rolling "replay buffer": the recorder writes numbered .ts chunks into a temp
+//! folder, we delete old ones, and saving a clip is a lossless join of the newest
+//! chunks (by `engine::join` for the built-in engine's chunks, else by ffmpeg).
 //!
 //! Record mode (start/stop, like OBS) uses the same chunks: while a recording runs,
 //! nothing from its first chunk on is deleted, and stopping joins them all. So
@@ -30,7 +31,24 @@ pub struct Buffer {
     /// written early (see `wait_past`), and to keep it going through a still
     /// screen while a recording runs.
     engine: Mutex<Option<std::sync::Arc<crate::engine::Control>>>,
+    /// The built-in engine has written chunks here: they're joined without ffmpeg.
+    native: std::sync::atomic::AtomicBool,
 }
+
+/// The picture of a clip that the pop-up shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Thumb {
+    None,
+    /// The clip runs up to now: the screen as it is (from the engine, if it's
+    /// the one recording; that's there at once).
+    Now,
+    /// The clip ended a while ago: where its last chunk starts.
+    Past,
+}
+
+/// Chunks picked for a clip: the staging folder they're linked into, the links
+/// (with their numbers), and when the last one ended.
+type Picked = (PathBuf, Vec<(u64, PathBuf)>, Option<std::time::SystemTime>);
 
 /// A recording in progress.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -114,7 +132,7 @@ impl Buffer {
         if rec.is_none() {
             let _ = std::fs::remove_file(rec_file(&dir));
         }
-        Ok(Self { dir, segment_seconds, keep, lock: Mutex::new(()), pin: Mutex::new(None), rec: Mutex::new(rec), engine: Mutex::new(None) })
+        Ok(Self { dir, segment_seconds, keep, lock: Mutex::new(()), pin: Mutex::new(None), rec: Mutex::new(rec), engine: Mutex::new(None), native: false.into() })
     }
 
     /// The built-in engine's controls, while it's the one recording.
@@ -122,8 +140,15 @@ impl Buffer {
         let recording = self.rec.lock().unwrap().is_some();
         if let Some(c) = &control {
             c.keep_awake.store(recording, Relaxed);
+            self.native.store(true, Relaxed);
         }
         *self.engine.lock().unwrap() = control;
+    }
+
+    /// ffmpeg records from here on: its chunks are for ffmpeg to join (and it's
+    /// started early for that, see `save_with`).
+    pub fn recorded_by_ffmpeg(&self) {
+        self.native.store(false, Relaxed);
     }
 
     /// A recording has to be continuous: the engine mustn't pause for a still screen.
@@ -263,7 +288,7 @@ impl Buffer {
             };
             // Not +faststart: it would write a long recording a second time. Players
             // (and the clips window) seek to the index at the end just fine.
-            match self.save_with(ffmpeg, &file, false, false, |b| b.link(from, to)) {
+            match self.save_with(ffmpeg, &file, false, Thumb::None, |b| b.link(from, to)) {
                 Ok((_, end)) => files.push((file, end)),
                 Err(e) if files.is_empty() && n + 1 == rec.parts(last).len() => return Err(e),
                 Err(e) => crate::log!("recording part {} not saved: {e:#}", n + 1),
@@ -312,7 +337,8 @@ impl Buffer {
         let Some((current, _)) = self.segments().last().cloned() else {
             bail!("buffer is empty (recording not running yet?)");
         };
-        self.save_with(ffmpeg, out, true, true, |b| b.collect(current, clip_seconds, skip_end))
+        let thumb = if skip_end < self.segment_seconds { Thumb::Now } else { Thumb::Past };
+        self.save_with(ffmpeg, out, true, thumb, |b| b.collect(current, clip_seconds, skip_end))
     }
 
     /// Joins the chunks `pick` hard-links into a staging folder into `out`. With
@@ -322,66 +348,76 @@ impl Buffer {
         ffmpeg: &Path,
         out: &Path,
         faststart: bool,
-        thumb: bool,
-        pick: impl FnOnce(&Self) -> Result<(PathBuf, String, Option<std::time::SystemTime>)>,
+        thumb: Thumb,
+        pick: impl FnOnce(&Self) -> Result<Picked>,
     ) -> Result<(Option<PathBuf>, Option<std::time::SystemTime>)> {
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir)?;
         }
-
-        // Start ffmpeg right away (it takes ~1s to launch) and hand it the file list
-        // on stdin once the chunks are ready, so its startup overlaps the wait below.
-        let mut cmd = crate::recorder::ffmpeg_cmd(ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0"])
-            .args(["-protocol_whitelist", "file,pipe", "-i", "pipe:0"])
-            .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"]);
-        if faststart {
-            cmd.args(["-movflags", "+faststart"]);
-        }
-        let mut child = cmd
-            .arg(out)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("running ffmpeg concat")?;
-        // In parallel: a thumbnail of the newest chunk (the moment you pressed the key).
+        // The engine's chunks we join ourselves. For ffmpeg's, start ffmpeg right
+        // away (it takes ~1s to launch) and hand it the file list on stdin once the
+        // chunks are ready, so its startup overlaps the wait below.
+        let native = self.native.load(Relaxed);
+        let mut child = if native { None } else { Some(concat(ffmpeg, out, faststart)?) };
+        // The pop-up's picture, in parallel: the engine's own of the screen right
+        // now, or else ffmpeg's of where the clip's last chunk starts.
         let thumb_file = self.dir.with_file_name("toast.bmp");
-        let mut thumb_child = None;
-        if thumb {
+        if thumb != Thumb::None {
             let _ = std::fs::remove_file(&thumb_file);
-            thumb_child = crate::recorder::ffmpeg_cmd(ffmpeg)
-                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0"])
-                .args(["-protocol_whitelist", "file,pipe", "-i", "pipe:0", "-frames:v", "1"])
-                .args(["-vf", "scale=320:-2", "-pix_fmt", "bgr24", "-c:v", "bmp"])
-                .arg(&thumb_file)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok();
         }
-        let result = pick(self).and_then(|(staging, list, end)| {
+        let snapshot = if thumb == Thumb::Now { crate::engine::tap::snapshot() } else { None };
+        let mut thumb_child = if thumb != Thumb::None && snapshot.is_none() { thumbnail(ffmpeg, &thumb_file) } else { None };
+        let result = pick(self).and_then(|(staging, chunks, end)| {
             if let Some(tc) = thumb_child.as_mut() {
-                if let (Some(mut stdin), Some(last)) = (tc.stdin.take(), list.lines().last()) {
-                    let _ = writeln!(stdin, "{last}");
+                if let (Some(mut stdin), Some((_, last))) = (tc.stdin.take(), chunks.last()) {
+                    let _ = writeln!(stdin, "{}", list_line(last));
                 }
             }
-            let mut stdin = child.stdin.take().context("ffmpeg stdin")?;
-            stdin.write_all(list.as_bytes())?;
-            drop(stdin); // EOF: ffmpeg starts joining
-            let output = child.wait_with_output()?;
+            let joined: Result<()> = (|| {
+                if native {
+                    let files: Vec<PathBuf> = chunks.iter().map(|(_, p)| p.clone()).collect();
+                    match crate::engine::join::join(&files, out, faststart) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => crate::log!("joining with ffmpeg instead: {e:#}"),
+                    }
+                }
+                let mut child = match child.take() {
+                    Some(c) => c,
+                    None => concat(ffmpeg, out, faststart)?,
+                };
+                let mut stdin = child.stdin.take().context("ffmpeg stdin")?;
+                stdin.write_all(self.concat_list(&chunks).as_bytes())?;
+                drop(stdin); // EOF: ffmpeg starts joining
+                let output = child.wait_with_output()?;
+                if !output.status.success() {
+                    bail!("ffmpeg concat failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+                }
+                Ok(())
+            })();
+            if let Some(snapshot) = snapshot.filter(|_| joined.is_ok()) {
+                // Long since there, unless nothing on screen is changing.
+                match snapshot.take(Duration::from_millis(100)) {
+                    Some((w, h, bgra)) => {
+                        let _ = std::fs::write(&thumb_file, crate::engine::tap::small_bmp(&bgra, w as usize, h as usize, 320));
+                    }
+                    None => thumb_child = thumbnail(ffmpeg, &thumb_file),
+                }
+                if let (Some(tc), Some((_, last))) = (thumb_child.as_mut(), chunks.last()) {
+                    if let Some(mut stdin) = tc.stdin.take() {
+                        let _ = writeln!(stdin, "{}", list_line(last));
+                    }
+                }
+            }
             if let Some(mut tc) = thumb_child.take() {
                 let _ = tc.wait();
             }
             let _ = std::fs::remove_dir_all(&staging);
-            if !output.status.success() {
-                bail!("ffmpeg concat failed: {}", String::from_utf8_lossy(&output.stderr).trim());
-            }
+            joined?;
             Ok((thumb_file.exists().then_some(thumb_file.clone()), end))
         });
-        if let Some(mut tc) = thumb_child {
-            let _ = tc.kill();
+        for mut c in [child, thumb_child].into_iter().flatten() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
         if result.is_err() {
             let _ = std::fs::remove_file(out);
@@ -390,9 +426,9 @@ impl Buffer {
     }
 
     /// Waits for chunk `current` to finish, then hard-links the newest chunks into a
-    /// staging folder and returns it, the concat list, and when the last chunk ended
-    /// (its last write: the encoder writes each frame within a few ms).
-    fn collect(&self, current: u64, clip_seconds: u32, skip_end: u32) -> Result<(PathBuf, String, Option<std::time::SystemTime>)> {
+    /// staging folder and returns it, the links, and when the last chunk ended (its
+    /// last write: the encoder writes each frame within a few ms).
+    fn collect(&self, current: u64, clip_seconds: u32, skip_end: u32) -> Result<Picked> {
         let cut = self.wait_past(current, skip_end);
         // Whole chunks only: round the skipped tail down, so the end is never cut short.
         let skip = (skip_end / self.segment_seconds) as u64;
@@ -408,14 +444,13 @@ impl Buffer {
     }
 
     /// Hard-links chunks `first..=last` into a staging folder (instant, no copying),
-    /// so the buffer lock is held only for a moment and the concat can take its time.
-    fn link(&self, first: u64, last: u64) -> Result<(PathBuf, String, Option<std::time::SystemTime>)> {
+    /// so the buffer lock is held only for a moment and the join can take its time.
+    fn link(&self, first: u64, last: u64) -> Result<Picked> {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let staging = self.dir.with_file_name(format!("staging_{}_{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
-        let mut list = String::new();
         let mut end = None;
         let mut linked: Vec<(u64, PathBuf)> = Vec::new();
         {
@@ -429,6 +464,15 @@ impl Buffer {
                 linked.push((i, dst));
             }
         }
+        if linked.is_empty() {
+            let _ = std::fs::remove_dir_all(&staging);
+            bail!("no completed segments to save");
+        }
+        Ok((staging, linked, end))
+    }
+
+    /// The list of chunks ffmpeg joins from.
+    fn concat_list(&self, linked: &[(u64, PathBuf)]) -> String {
         // Where each chunk's pictures start. Where the next chunk carries straight
         // on, the list says exactly how long this one is: left to itself the join
         // takes a chunk to last until its last sound frame ends, a few ms past its
@@ -436,9 +480,10 @@ impl Buffer {
         // chunk boundary.
         let starts: Vec<Option<u64>> = linked.iter().map(|(_, p)| first_video_pts(p)).collect();
         let longest = 90_000 * (self.segment_seconds as u64 * 2 + 1);
+        let mut list = String::new();
         for (n, (i, dst)) in linked.iter().enumerate() {
-            let p = dst.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-            list.push_str(&format!("file '{p}'\n"));
+            list.push_str(&list_line(dst));
+            list.push('\n');
             if let (Some(a), Some((next, _)), Some(Some(b))) = (starts[n], linked.get(n + 1), starts.get(n + 1)) {
                 let ticks = b.wrapping_sub(a) & 0x1_FFFF_FFFF;
                 if *next == i + 1 && ticks > 0 && ticks <= longest {
@@ -446,12 +491,40 @@ impl Buffer {
                 }
             }
         }
-        if list.is_empty() {
-            let _ = std::fs::remove_dir_all(&staging);
-            bail!("no completed segments to save");
-        }
-        Ok((staging, list, end))
+        list
     }
+}
+
+/// A chunk, as a line of ffmpeg's list of files to join.
+fn list_line(file: &Path) -> String {
+    format!("file '{}'", file.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"))
+}
+
+/// Starts an ffmpeg that makes the pop-up's small picture, from the first picture
+/// of the chunk listed on its stdin.
+fn thumbnail(ffmpeg: &Path, to: &Path) -> Option<std::process::Child> {
+    crate::recorder::ffmpeg_cmd(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0"])
+        .args(["-protocol_whitelist", "file,pipe", "-i", "pipe:0", "-frames:v", "1"])
+        .args(["-vf", "scale=320:-2", "-pix_fmt", "bgr24", "-c:v", "bmp"])
+        .arg(to)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// Starts an ffmpeg that joins the chunks listed on its stdin into `out`.
+fn concat(ffmpeg: &Path, out: &Path, faststart: bool) -> Result<std::process::Child> {
+    let mut cmd = crate::recorder::ffmpeg_cmd(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0"])
+        .args(["-protocol_whitelist", "file,pipe", "-i", "pipe:0"])
+        .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"]);
+    if faststart {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    cmd.arg(out).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("running ffmpeg concat")
 }
 
 /// The timestamp (90 kHz ticks) of a chunk's first picture, read from the start of
@@ -530,7 +603,9 @@ mod tests {
         let d = dir("skip");
         let b = Buffer::new(d.clone(), 2, 60, false).unwrap();
         make(&b, 0..30);
-        let (staging, list, end) = b.collect(29, 20, 5).unwrap();
+        let (staging, chunks, end) = b.collect(29, 20, 5).unwrap();
+        assert_eq!(chunks.iter().map(|c| c.0).collect::<Vec<_>>(), (20..28).collect::<Vec<_>>());
+        let list = b.concat_list(&chunks);
         let got: Vec<&str> = list.lines().map(|l| &l[l.len() - 13..l.len() - 4]).collect();
         let want: Vec<String> = (20..28).map(|i| format!("_{i:08}")).collect();
         assert_eq!(got, want.iter().map(|s| &s[..]).collect::<Vec<_>>());
@@ -594,15 +669,23 @@ mod tests {
         assert!(ok.success());
         assert_eq!(indices(&b), (0..6).collect::<Vec<_>>());
         let rec = super::Recording { start: 1, breaks: vec![4], started: 0, app: "Game".into(), exe: None };
-        let out = d.with_file_name(format!("rec-test-out-{}.mp4", std::process::id()));
-        let files = b.save_recording(&ffmpeg, &rec, 5, &out).unwrap();
-        assert_eq!(files.len(), 2);
-        let len = |p: &std::path::Path| crate::clips::mp4_info(p).unwrap().0;
-        assert!((len(&files[0].0) - 3.0).abs() < 0.7, "part 1: {}", len(&files[0].0));
-        assert!((len(&files[1].0) - 2.0).abs() < 0.7, "part 2: {}", len(&files[1].0));
-        assert!(files[1].0.to_string_lossy().ends_with(" part 2.mp4"));
-        for (f, _) in files {
-            let _ = std::fs::remove_file(f);
+        // These are ffmpeg's chunks, for ffmpeg to join: also once the built-in
+        // engine has recorded here (our own join turns down chunks that aren't
+        // the engine's, and ffmpeg takes over).
+        for engine in [false, true] {
+            if engine {
+                b.set_engine(Some(Default::default()));
+            }
+            let out = d.with_file_name(format!("rec-test-out-{}.mp4", std::process::id()));
+            let files = b.save_recording(&ffmpeg, &rec, 5, &out).unwrap();
+            assert_eq!(files.len(), 2);
+            let len = |p: &std::path::Path| crate::clips::mp4_info(p).unwrap().0;
+            assert!((len(&files[0].0) - 3.0).abs() < 0.7, "part 1: {}", len(&files[0].0));
+            assert!((len(&files[1].0) - 2.0).abs() < 0.7, "part 2: {}", len(&files[1].0));
+            assert!(files[1].0.to_string_lossy().ends_with(" part 2.mp4"));
+            for (f, _) in files {
+                let _ = std::fs::remove_file(f);
+            }
         }
         let _ = std::fs::remove_dir_all(&d);
     }

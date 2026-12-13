@@ -380,6 +380,7 @@ pub fn supervise(
             crate::log!("recording monitor {output} with the built-in engine");
             Runner::Native(engine)
         } else {
+        buffer.recorded_by_ffmpeg();
         let args = build_args(&cfg, &encoder, output, audio.as_ref().map(Mix::channels), &buffer, start_index);
         let mut cmd = ffmpeg_cmd(&ffmpeg);
         cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS)

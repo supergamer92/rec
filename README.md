@@ -7,7 +7,7 @@ A lightweight replay-buffer clipper for Windows, written in Rust. It sits in the
 - **GPU capture → GPU encode everywhere else too.** On AMD and Intel cards an ffmpeg child does the same job (`gfxcapture`; Desktop Duplication as a fallback) with AMF/QSV, and it's the fallback if the engine can't start. Raw frames never go through the CPU, and capture keeps going through exclusive fullscreen, alt-tabs and mode switches.
 - **Kill detection without a second capture.** The detectors read their small areas of the screen out of the frames the engine already has, instead of each running an ffmpeg with a screen capture of its own.
 - **Nothing to record, nothing running.** When the screen hasn't changed for a while the engine pauses until it does.
-- **Saving costs nothing.** The buffer is 2 s MPEG-TS chunks already encoded on disk; a clip is a lossless stream-copy join (no re-encode).
+- **Saving costs nothing.** The buffer is 2 s MPEG-TS chunks already encoded on disk; a clip is a lossless join of the newest ones (no re-encode). Rec writes the MP4 itself, with the index in front so it plays from the web straight away, and the pop-up's thumbnail is the engine's own picture of the screen: nothing is started to save a clip.
 - **Recording costs nothing extra either.** Record mode keeps the buffer's chunks instead of deleting them, so a 2-hour recording uses no more GPU or CPU than the replay buffer.
 - **No UI runtime in the background.** A tray icon and a blocking Win32 message loop. The clips window is a separate process that only exists while it's open.
 - **No orphan processes.** Any ffmpeg Rec starts runs in a kill-on-close Job Object.
@@ -21,6 +21,10 @@ Measured in Rainbow Six Siege on an RTX 4060 at 1440p60, game sound and mic on s
 | Memory | 511 MB | 272 MB |
 | GPU memory | 345 MB | 191 MB |
 | Threads | 290 | 31 |
+| Key press to saved clip (10 s clip) | 1.3 to 1.8 s | 0.2 s |
+| Joining 40 s of gameplay (185 MB) | 3.3 to 4.4 s | 0.35 to 0.65 s |
+
+(The two save times were measured separately: the first in the running app on the desktop, the second on chunks recorded in that game.)
 
 Smoothness: on the same 30 s of gameplay the ffmpeg path repeated 17% of its pictures and the engine 9% (the screen is 144 Hz and the game's frames aren't evenly spaced). Placing frames better since then took the engine to under 1% during play: 5 repeats in 22 s where the earlier rule gave 153 on the same frames.
 
@@ -66,11 +70,11 @@ Most of what's left is NVIDIA's encoder, Windows' capture and the three AAC soun
 cargo build --release
 target\release\rec.exe
 ```
-Needs `ffmpeg.exe` (8.0+ for `gfxcapture`; 6.1+ works with Desktop Duplication) next to `rec.exe` or on PATH: it joins clips, makes thumbnails and Discord copies, and records on non-NVIDIA cards. `tools/package.ps1` builds the installer with ffmpeg inside. `engine = "ffmpeg"` in the settings file turns the built-in engine off.
+Needs `ffmpeg.exe` (8.0+ for `gfxcapture`; 6.1+ works with Desktop Duplication) next to `rec.exe` or on PATH: it makes the clips window's thumbnails, trims, Discord copies and smaller clips, and on non-NVIDIA cards it records and joins the clips. `tools/package.ps1` builds the installer with ffmpeg inside. `engine = "ffmpeg"` in the settings file turns the built-in engine off.
 Clips go to `%USERPROFILE%\Videos\Rec`. Settings are in `%APPDATA%\Rec\config.toml` (hotkey, clip length, fps, encoder, quality, monitor, audio). The log is in `%APPDATA%\Rec\rec.log`.
 
 ## Layout
-- `engine/`: the built-in recorder. `capture.rs` (Windows.Graphics.Capture), `nvenc.rs` (NVIDIA's encoder, called directly), `aac.rs` (Windows' AAC encoder), `ts.rs` (MPEG-TS writer), `tap.rs` (screen areas for the kill detectors), `mod.rs` (the timeline: which frame goes where, chunks, pausing)
+- `engine/`: the built-in recorder. `capture.rs` (Windows.Graphics.Capture), `nvenc.rs` (NVIDIA's encoder, called directly), `aac.rs` (Windows' AAC encoder), `ts.rs` (MPEG-TS writer), `join.rs` (chunks to MP4, for saving), `tap.rs` (screen areas for the kill detectors, the pop-up's thumbnail), `mod.rs` (the timeline: which frame goes where, chunks, pausing)
 - `recorder.rs`: starts and watches whichever is recording (engine or ffmpeg), the ffmpeg pipeline, encoder auto-detect (NVENC → AMF → QSV → x264)
 - `buffer.rs`: rolling chunk buffer, clip saving and record mode
 - `audio.rs`: WASAPI loopback and mic, the mixer, plus (for the ffmpeg path) a clock-driven feeder that pads silence so A/V stays in sync

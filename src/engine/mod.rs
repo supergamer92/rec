@@ -19,6 +19,7 @@
 
 mod aac;
 mod capture;
+pub mod join;
 mod nvenc;
 pub mod tap;
 mod ts;

@@ -40,6 +40,8 @@ static CHANGED: AtomicU64 = AtomicU64::new(1);
 /// The monitor the engine is recording (0: none), and when it last said so.
 static LIVE: AtomicI64 = AtomicI64::new(0);
 static LIVE_AT: AtomicU64 = AtomicU64::new(0);
+/// How big its frames are: width, then height, in 32 bits each.
+static LIVE_SIZE: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -87,6 +89,68 @@ pub fn open(hmon: isize, area: Area, fps: u32, shrink: Option<u32>) -> Option<(T
     TAPS.lock().unwrap().push(reg.clone());
     CHANGED.fetch_add(1, Ordering::Relaxed);
     Some((Tap { reg: reg.clone(), rx, frame: Arc::default(), pos: 0 }, Handle(reg)))
+}
+
+/// One picture of the whole screen being recorded, as it is when asked for (for
+/// the pop-up's thumbnail). It's on its way from then; `take` collects it.
+pub struct Snapshot {
+    tap: Tap,
+    size: (u32, u32),
+}
+
+/// None if the engine isn't recording.
+pub fn snapshot() -> Option<Snapshot> {
+    let size = LIVE_SIZE.load(Ordering::Relaxed);
+    let size = ((size >> 32) as u32, size as u32);
+    // Once a second: the first picture is the one wanted, and a whole screen
+    // is too much to copy any more often than needed.
+    let (tap, _) = open(LIVE.load(Ordering::Relaxed) as isize, Area { x: 0, y: 0, w: size.0, h: size.1 }, 1, None)?;
+    Some(Snapshot { tap, size })
+}
+
+impl Snapshot {
+    /// The picture (width, height, BGRA), if it has come or comes within `wait`.
+    /// It doesn't while nothing on the screen changes: there's no new frame then.
+    pub fn take(self, wait: Duration) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+        let frame = self.tap.rx.recv_timeout(wait).ok()?;
+        (frame.len() == self.size.0 as usize * self.size.1 as usize * 4).then_some((self.size.0, self.size.1, frame))
+    }
+}
+
+/// A small picture file (BMP, `to_w` pixels wide) of a `w`x`h` BGRA picture:
+/// each new pixel is the average of the ones it covers.
+pub fn small_bmp(bgra: &[u8], w: usize, h: usize, to_w: usize) -> Vec<u8> {
+    let to_w = to_w.clamp(1, w.max(1));
+    let to_h = (h * to_w / w.max(1)).max(1);
+    // Rows are padded to four bytes, and stored bottom row first.
+    let row = (to_w * 3).div_ceil(4) * 4;
+    let mut out = Vec::with_capacity(54 + row * to_h);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((54 + row * to_h) as u32).to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+    out.extend_from_slice(&(to_w as i32).to_le_bytes());
+    out.extend_from_slice(&(to_h as i32).to_le_bytes());
+    out.extend_from_slice(&[1, 0, 24, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&((row * to_h) as u32).to_le_bytes());
+    out.extend_from_slice(&[0x13, 0x0B, 0, 0, 0x13, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for y in (0..to_h).rev() {
+        let (y0, y1) = (y * h / to_h, ((y + 1) * h / to_h).max(y * h / to_h + 1));
+        for x in 0..to_w {
+            let (x0, x1) = (x * w / to_w, ((x + 1) * w / to_w).max(x * w / to_w + 1));
+            let mut sum = [0u32; 3];
+            for line in bgra[y0 * w * 4..y1 * w * 4].chunks_exact(w * 4) {
+                for px in line[x0 * 4..x1 * 4].chunks_exact(4) {
+                    sum[0] += px[0] as u32;
+                    sum[1] += px[1] as u32;
+                    sum[2] += px[2] as u32;
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            out.extend_from_slice(&[((sum[0] + n / 2) / n) as u8, ((sum[1] + n / 2) / n) as u8, ((sum[2] + n / 2) / n) as u8]);
+        }
+        out.resize(out.len() + row - to_w * 3, 0);
+    }
+    out
 }
 
 impl std::io::Read for Tap {
@@ -161,6 +225,9 @@ impl Taps {
     pub fn service(&mut self, capture: &Capture, frame: Option<&Frame>) {
         LIVE.store(self.hmon as i64, Ordering::Relaxed);
         LIVE_AT.store(now_ms(), Ordering::Relaxed);
+        if let Some(f) = frame {
+            LIVE_SIZE.store((f.width as u64) << 32 | f.height as u64, Ordering::Relaxed);
+        }
         let changed = CHANGED.load(Ordering::Relaxed);
         if changed != self.seen {
             self.seen = changed;

@@ -176,6 +176,26 @@ fn a_chunks_first_timestamp_reads_back() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// The pop-up's picture: a BMP, each pixel the average of the screen pixels it
+/// covers, stored bottom row first with rows padded to four bytes.
+#[test]
+fn the_pop_ups_picture_is_a_small_bmp() {
+    let px = |b: u8, g: u8, r: u8| [b, g, r, 255];
+    let top = [px(10, 20, 30), px(30, 40, 50), px(200, 0, 0), px(100, 0, 0)].concat();
+    let bottom = [px(10, 20, 30), px(30, 40, 50), px(0, 0, 0), px(100, 0, 8)].concat();
+    // 4x2 down to 2x1: one row of two pixels (six bytes, padded to eight).
+    let bmp = tap::small_bmp(&[&top[..], &bottom[..]].concat(), 4, 2, 2);
+    assert_eq!(bmp.len(), 54 + 8);
+    assert_eq!(&bmp[..2], b"BM");
+    assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()), 62);
+    assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+    assert_eq!((i32::from_le_bytes(bmp[18..22].try_into().unwrap()), i32::from_le_bytes(bmp[22..26].try_into().unwrap())), (2, 1));
+    assert_eq!(&bmp[54..], &[20, 30, 40, 100, 0, 2, 0, 0]);
+    // Same size: the rows swap places, the pixels stay as they are.
+    let bmp = tap::small_bmp(&[&top[..8], &bottom[8..]].concat(), 2, 2, 2);
+    assert_eq!(&bmp[54..], &[0, 0, 0, 100, 0, 8, 0, 0, 10, 20, 30, 30, 40, 50, 0, 0]);
+}
+
 /// Shrinking a patch of screen for the kill detector averages what each new pixel
 /// covers, whole pixels and part pixels alike.
 #[test]
