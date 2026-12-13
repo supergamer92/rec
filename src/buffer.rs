@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 pub struct Buffer {
@@ -25,6 +26,10 @@ pub struct Buffer {
     /// The recording in progress (record mode), mirrored in `recording.json` next to
     /// the buffer so a crash or reload doesn't lose it.
     rec: Mutex<Option<Recording>>,
+    /// The built-in engine's controls, while it records: to end the chunk being
+    /// written early (see `wait_past`), and to keep it going through a still
+    /// screen while a recording runs.
+    engine: Mutex<Option<std::sync::Arc<crate::engine::Control>>>,
 }
 
 /// A recording in progress.
@@ -109,7 +114,23 @@ impl Buffer {
         if rec.is_none() {
             let _ = std::fs::remove_file(rec_file(&dir));
         }
-        Ok(Self { dir, segment_seconds, keep, lock: Mutex::new(()), pin: Mutex::new(None), rec: Mutex::new(rec) })
+        Ok(Self { dir, segment_seconds, keep, lock: Mutex::new(()), pin: Mutex::new(None), rec: Mutex::new(rec), engine: Mutex::new(None) })
+    }
+
+    /// The built-in engine's controls, while it's the one recording.
+    pub fn set_engine(&self, control: Option<std::sync::Arc<crate::engine::Control>>) {
+        let recording = self.rec.lock().unwrap().is_some();
+        if let Some(c) = &control {
+            c.keep_awake.store(recording, Relaxed);
+        }
+        *self.engine.lock().unwrap() = control;
+    }
+
+    /// A recording has to be continuous: the engine mustn't pause for a still screen.
+    fn keep_awake(&self, on: bool) {
+        if let Some(c) = self.engine.lock().unwrap().as_ref() {
+            c.keep_awake.store(on, Relaxed);
+        }
     }
 
     /// All chunks currently on disk, oldest first.
@@ -211,6 +232,7 @@ impl Buffer {
         let r = Recording { start, breaks: Vec::new(), started, app, exe };
         self.write_rec(Some(&r));
         *self.rec.lock().unwrap() = Some(r.clone());
+        self.keep_awake(true);
         r
     }
 
@@ -225,6 +247,7 @@ impl Buffer {
         let result = self.save_recording(ffmpeg, &rec, current, out);
         *self.rec.lock().unwrap() = None;
         self.write_rec(None);
+        self.keep_awake(false);
         result
     }
 
@@ -255,12 +278,29 @@ impl Buffer {
     /// Waits (up to two chunks) until chunk `current` is finished, i.e. a newer one
     /// has started. `skip_end` seconds or more means the clip ends in the past and
     /// doesn't need it.
-    fn wait_past(&self, current: u64, skip_end: u32) {
-        let wait = if skip_end >= self.segment_seconds { 0 } else { self.segment_seconds as u64 * 2 + 2 };
-        let deadline = Instant::now() + Duration::from_secs(wait);
-        while Instant::now() < deadline && self.segments().last().is_some_and(|(i, _)| *i <= current) {
-            std::thread::sleep(Duration::from_millis(50));
+    ///
+    /// The built-in engine is told to end the chunk right now instead of when it's
+    /// full, so this takes a moment rather than up to a chunk's length. Returns
+    /// whether the chunk was ended early: it's then shorter than the others.
+    fn wait_past(&self, current: u64, skip_end: u32) -> bool {
+        if skip_end >= self.segment_seconds {
+            return false;
         }
+        let engine = self.engine.lock().unwrap().clone();
+        // Paused (a still screen): the newest chunk is finished, wherever it had got
+        // to, and nothing comes after it to wait for.
+        let idle = || engine.as_ref().is_some_and(|c| c.idle.load(Relaxed));
+        if idle() {
+            return true;
+        }
+        if let Some(c) = &engine {
+            c.cut.store(true, Relaxed);
+        }
+        let deadline = Instant::now() + Duration::from_secs(self.segment_seconds as u64 * 2 + 2);
+        while Instant::now() < deadline && !idle() && self.segments().last().is_some_and(|(i, _)| *i <= current) {
+            std::thread::sleep(Duration::from_millis(if engine.is_some() { 5 } else { 50 }));
+        }
+        engine.is_some()
     }
 
     /// Save the last `clip_seconds` to `out`, minus the newest `skip_end` seconds (a
@@ -353,11 +393,12 @@ impl Buffer {
     /// staging folder and returns it, the concat list, and when the last chunk ended
     /// (its last write: the encoder writes each frame within a few ms).
     fn collect(&self, current: u64, clip_seconds: u32, skip_end: u32) -> Result<(PathBuf, String, Option<std::time::SystemTime>)> {
-        self.wait_past(current, skip_end);
+        let cut = self.wait_past(current, skip_end);
         // Whole chunks only: round the skipped tail down, so the end is never cut short.
         let skip = (skip_end / self.segment_seconds) as u64;
         let last = current.saturating_sub(skip);
-        let count = clip_seconds.saturating_sub(skip_end).div_ceil(self.segment_seconds).max(1) as u64;
+        // A chunk that was cut short doesn't count towards the length asked for.
+        let count = clip_seconds.saturating_sub(skip_end).div_ceil(self.segment_seconds).max(1) as u64 + cut as u64;
         let first = {
             let _g = self.lock.lock().unwrap();
             let segs: Vec<u64> = self.segments().into_iter().map(|(i, _)| i).filter(|i| *i <= last).collect();
@@ -376,16 +417,33 @@ impl Buffer {
         std::fs::create_dir_all(&staging)?;
         let mut list = String::new();
         let mut end = None;
+        let mut linked: Vec<(u64, PathBuf)> = Vec::new();
         {
             let _g = self.lock.lock().unwrap();
-            for (_, src) in self.segments().into_iter().filter(|(i, _)| (first..=last).contains(i)) {
+            for (i, src) in self.segments().into_iter().filter(|(i, _)| (first..=last).contains(i)) {
                 end = std::fs::metadata(&src).and_then(|m| m.modified()).ok();
                 let dst = staging.join(src.file_name().unwrap());
                 if std::fs::hard_link(&src, &dst).is_err() {
                     std::fs::copy(&src, &dst)?;
                 }
-                let p = dst.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-                list.push_str(&format!("file '{p}'\n"));
+                linked.push((i, dst));
+            }
+        }
+        // Where each chunk's pictures start. Where the next chunk carries straight
+        // on, the list says exactly how long this one is: left to itself the join
+        // takes a chunk to last until its last sound frame ends, a few ms past its
+        // last picture, and puts a small hitch (in picture and sound) at every
+        // chunk boundary.
+        let starts: Vec<Option<u64>> = linked.iter().map(|(_, p)| first_video_pts(p)).collect();
+        let longest = 90_000 * (self.segment_seconds as u64 * 2 + 1);
+        for (n, (i, dst)) in linked.iter().enumerate() {
+            let p = dst.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+            list.push_str(&format!("file '{p}'\n"));
+            if let (Some(a), Some((next, _)), Some(Some(b))) = (starts[n], linked.get(n + 1), starts.get(n + 1)) {
+                let ticks = b.wrapping_sub(a) & 0x1_FFFF_FFFF;
+                if *next == i + 1 && ticks > 0 && ticks <= longest {
+                    list.push_str(&format!("duration {:.6}\n", ticks as f64 / 90_000.0));
+                }
             }
         }
         if list.is_empty() {
@@ -394,6 +452,33 @@ impl Buffer {
         }
         Ok((staging, list, end))
     }
+}
+
+/// The timestamp (90 kHz ticks) of a chunk's first picture, read from the start of
+/// the MPEG-TS file: the first packet that begins a video PES packet.
+pub fn first_video_pts(file: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut buf = vec![0u8; 188 * 512];
+    let n = std::fs::File::open(file).ok()?.read(&mut buf).ok()?;
+    for p in buf[..n].chunks_exact(188) {
+        // Sync byte, and "a new packet starts here".
+        if p[0] != 0x47 || p[1] & 0x40 == 0 {
+            continue;
+        }
+        let body = match p[3] & 0x30 {
+            0x10 => 4,
+            0x30 => 5 + p[4] as usize,
+            _ => continue,
+        };
+        let Some(pes) = p.get(body..body + 14) else { continue };
+        // PES start code, a video stream, and a PTS present.
+        if pes[..3] != [0, 0, 1] || pes[3] & 0xF0 != 0xE0 || pes[7] & 0x80 == 0 {
+            continue;
+        }
+        let t = &pes[9..14];
+        return Some((t[0] as u64 & 0x0E) << 29 | (t[1] as u64) << 22 | (t[2] as u64 & 0xFE) << 14 | (t[3] as u64) << 7 | (t[4] as u64) >> 1);
+    }
+    None
 }
 
 /// Video resolution of a chunk, read from ffmpeg's stream info (~50ms).

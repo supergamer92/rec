@@ -3,13 +3,28 @@
 A lightweight replay-buffer clipper for Windows, written in Rust. It sits in the tray, always keeps the last N seconds, and saves them when you press a hotkey (F8 by default).
 
 ## Why it's light
-- **GPU capture → GPU encode.** Windows.Graphics.Capture (ffmpeg `gfxcapture`; Desktop Duplication as a fallback) hands D3D11 textures straight to NVENC/AMF/QSV. Raw frames never go through the CPU, and capture keeps going through exclusive fullscreen, alt-tabs and mode switches.
+- **Its own recording engine.** On NVIDIA cards Rec records by itself, inside its one process: Windows.Graphics.Capture hands D3D11 textures straight to NVENC, sound goes through Windows' AAC encoder, and Rec writes the chunks. No ffmpeg running in the background. Pictures and sound are timed from the same clock as they're captured, so they can't drift apart.
+- **GPU capture → GPU encode everywhere else too.** On AMD and Intel cards an ffmpeg child does the same job (`gfxcapture`; Desktop Duplication as a fallback) with AMF/QSV, and it's the fallback if the engine can't start. Raw frames never go through the CPU, and capture keeps going through exclusive fullscreen, alt-tabs and mode switches.
+- **Kill detection without a second capture.** The detectors read their small areas of the screen out of the frames the engine already has, instead of each running an ffmpeg with a screen capture of its own.
+- **Nothing to record, nothing running.** When the screen hasn't changed for a while the engine pauses until it does.
 - **Saving costs nothing.** The buffer is 2 s MPEG-TS chunks already encoded on disk; a clip is a lossless stream-copy join (no re-encode).
 - **Recording costs nothing extra either.** Record mode keeps the buffer's chunks instead of deleting them, so a 2-hour recording uses no more GPU or CPU than the replay buffer.
 - **No UI runtime in the background.** A tray icon and a blocking Win32 message loop. The clips window is a separate process that only exists while it's open.
-- **No orphan processes.** ffmpeg runs in a kill-on-close Job Object.
+- **No orphan processes.** Any ffmpeg Rec starts runs in a kill-on-close Job Object.
 
-Measured on an RTX 4060 at 1440p60 with system audio: rec ~0.03% CPU / 18 MB, ffmpeg ~0.3% CPU.
+Measured in Rainbow Six Siege on an RTX 4060 at 1440p60, game sound and mic on separate tracks, kill detection on, old and new running side by side on the same gameplay:
+
+| | Through ffmpeg (before) | Built-in engine |
+|---|---|---|
+| Processes | 3 ffmpeg + Rec | Rec |
+| CPU (of one core) | 19.2% + Rec's own sound capture | 15.7% (13% running alone) |
+| Memory | 511 MB | 272 MB |
+| GPU memory | 345 MB | 191 MB |
+| Threads | 290 | 31 |
+
+Smoothness: on the same 30 s of gameplay the ffmpeg path repeated 17% of its pictures and the engine 9% (the screen is 144 Hz and the game's frames aren't evenly spaced). Placing frames better since then took the engine to under 1% during play: 5 repeats in 22 s where the earlier rule gave 153 on the same frames.
+
+Most of what's left is NVIDIA's encoder, Windows' capture and the three AAC sound tracks (about a third of the total: one mixed track instead of three saves two thirds of that).
 
 ## Features
 **Capture**
@@ -51,13 +66,14 @@ Measured on an RTX 4060 at 1440p60 with system audio: rec ~0.03% CPU / 18 MB, ff
 cargo build --release
 target\release\rec.exe
 ```
-Needs `ffmpeg.exe` (8.0+ for `gfxcapture`; 6.1+ works with Desktop Duplication) next to `rec.exe` or on PATH. `tools/package.ps1` builds the installer with ffmpeg inside.
+Needs `ffmpeg.exe` (8.0+ for `gfxcapture`; 6.1+ works with Desktop Duplication) next to `rec.exe` or on PATH: it joins clips, makes thumbnails and Discord copies, and records on non-NVIDIA cards. `tools/package.ps1` builds the installer with ffmpeg inside. `engine = "ffmpeg"` in the settings file turns the built-in engine off.
 Clips go to `%USERPROFILE%\Videos\Rec`. Settings are in `%APPDATA%\Rec\config.toml` (hotkey, clip length, fps, encoder, quality, monitor, audio). The log is in `%APPDATA%\Rec\rec.log`.
 
 ## Layout
-- `recorder.rs`: ffmpeg pipeline, encoder auto-detect (NVENC → AMF → QSV → x264), restart supervisor
+- `engine/`: the built-in recorder. `capture.rs` (Windows.Graphics.Capture), `nvenc.rs` (NVIDIA's encoder, called directly), `aac.rs` (Windows' AAC encoder), `ts.rs` (MPEG-TS writer), `tap.rs` (screen areas for the kill detectors), `mod.rs` (the timeline: which frame goes where, chunks, pausing)
+- `recorder.rs`: starts and watches whichever is recording (engine or ffmpeg), the ffmpeg pipeline, encoder auto-detect (NVENC → AMF → QSV → x264)
 - `buffer.rs`: rolling chunk buffer, clip saving and record mode
-- `audio.rs`: WASAPI loopback, plus a clock-driven feeder that pads silence so A/V stays in sync
+- `audio.rs`: WASAPI loopback and mic, the mixer, plus (for the ffmpeg path) a clock-driven feeder that pads silence so A/V stays in sync
 - `sounds.rs`: embedded sound effects, played from memory with PlaySound
 - `monitor.rs`: Hear My Mic (live mic playback + level meter)
 - `autoclip.rs`: kill clips (rounds and fights); `games.rs`: which games and how each one's kills are spotted; `killfeed.rs`: Siege's; `cs2.rs`: Counter-Strike 2's game state integration

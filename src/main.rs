@@ -19,6 +19,7 @@ mod update;
 mod buffer;
 mod clips;
 mod config;
+mod engine;
 mod job;
 mod library;
 mod log;
@@ -155,6 +156,81 @@ fn run() -> Result<()> {
             let files: Vec<std::path::PathBuf> = args[3..].iter().map(Into::into).collect();
             return install::pack(std::path::Path::new(out), &files);
         }
+    }
+    if std::env::args().nth(1).as_deref() == Some("--engine-test") {
+        let args: Vec<String> = std::env::args().collect();
+        // `--engine-test <folder> [seconds] [0|2|6 sound channels]`: records the
+        // main screen with the built-in engine, nothing else running. REC_TEST_CUT
+        // (seconds in) ends a chunk early; REC_TEST_PAUSE lets it pause for a still
+        // screen; REC_TEST_TAP=x,y,w,h,fps[,shrink][;...] reads those areas like
+        // kill detectors would and counts the pictures.
+        let dir = PathBuf::from(args.get(2).context("folder")?);
+        let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10);
+        let channels: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(2);
+        std::fs::create_dir_all(&dir)?;
+        let (hmon, _, _) = game::output_monitor(0).context("no monitor")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let mix = (channels > 0).then(|| audio::Mix {
+            game: Some(audio::spawn_source(audio::Kind::Loopback, stop.clone())),
+            mic: (channels == 6).then(|| audio::spawn_source(audio::Kind::Mic("default".into()), stop.clone())),
+            game_volume: 1.0,
+            mic_volume: 1.0,
+            separate_tracks: channels == 6,
+        });
+        let params = engine::Params { hmon, fps: 60, cursor: true, quality: 23, segment_seconds: 2, audio_offset_ms: 0 };
+        let mut e = engine::Engine::start(params, dir, 0, mix);
+        let control = e.control();
+        control.keep_awake.store(std::env::var_os("REC_TEST_PAUSE").is_none(), Ordering::Relaxed);
+        let tapped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tap_specs = std::env::var("REC_TEST_TAP").unwrap_or_default();
+        for spec in tap_specs.split(';') {
+            let tap_spec: Vec<u32> = spec.split(',').filter_map(|v| v.parse().ok()).collect();
+            let [x, y, w, h, fps, ..] = tap_spec[..] else { continue };
+            let (count, shrink) = (tapped.clone(), tap_spec.get(5).copied());
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let size = shrink.map_or((w * h * 4) as usize, |n| (n * n * 3) as usize);
+                let mut frame = vec![0u8; size];
+                // The engine takes a moment to get going.
+                let area = engine::tap::Area { x: x as i32, y: y as i32, w, h };
+                let opened = (0..100).find_map(|_| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    engine::tap::open(hmon, area, fps, shrink)
+                });
+                let Some((mut tap, _handle)) = opened else { return eprintln!("tap: the engine never came up") };
+                while tap.read_exact(&mut frame).is_ok() {
+                    if count.fetch_add(1, Ordering::Relaxed) == 20 {
+                        if let Some(p) = std::env::var_os("REC_TEST_TAP_DUMP") {
+                            let _ = std::fs::write(p, &frame);
+                        }
+                    }
+                }
+            });
+        }
+        let cut_at = std::env::var("REC_TEST_CUT").ok().and_then(|v| v.parse::<f32>().ok());
+        let t = Instant::now();
+        let mut cut_done = false;
+        while t.elapsed() < Duration::from_secs(secs) && e.finished().is_none() {
+            if !cut_done && cut_at.is_some_and(|at| t.elapsed().as_secs_f32() >= at) {
+                control.cut.store(true, Ordering::Relaxed);
+                cut_done = true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let paused = e.paused();
+        e.stop();
+        stop.store(true, Ordering::Relaxed);
+        let n = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+        println!(
+            "{}: {} pictures, {} repeated, {} screen frames unused{}{}",
+            e.finished().unwrap_or_default(),
+            n(&e.stats.pictures),
+            n(&e.stats.repeated),
+            n(&e.stats.unused),
+            if paused { ", paused at the end" } else { "" },
+            if tap_specs.is_empty() { String::new() } else { format!(", {} tap pictures", n(&tapped)) }
+        );
+        return Ok(());
     }
     if std::env::args().any(|a| a == "--install") || install::is_setup() {
         return install::install(); // Rec Setup.exe, or by hand
@@ -295,8 +371,10 @@ fn session(job: &Arc<job::Job>, overlay: Overlay, menu: traymenu::TrayMenu, cach
         (false, false) => 0,
         _ => 2,
     };
+    // (Chunks from the built-in engine and from ffmpeg don't join into one clip.)
+    let engine = if recorder::native_engine(&cfg, &encoder) { "built-in" } else { "ffmpeg" };
     let format = format!(
-        "{encoder}|{}|{}|{}|{}|{}|{audio_channels}",
+        "{encoder}|{engine}|{}|{}|{}|{}|{}|{audio_channels}",
         cfg.fps, cfg.quality, cfg.monitor, cfg.draw_mouse, cfg.segment_seconds
     );
     let keep_buffer = cache.format.as_deref() == Some(format.as_str());

@@ -584,6 +584,58 @@ fn run_clock(
     }
 }
 
+/// How long after it was heard a sample comes out of `run_mixer`: the buffering
+/// each source keeps (see `pull`).
+pub const HEARD_BEHIND: Duration = Duration::from_millis(LATENCY_FRAMES as u64 * 1000 / RATE as u64);
+
+/// The mixed sound in real time, for the built-in recorder. About every 10 ms
+/// `sink` gets the mixer's start time and the new samples, interleaved (2 or 6
+/// channels, as `Mix::channels`); false from it stops the mixer. The stream is
+/// continuous from the start (silence where nothing plays), paced by the clock:
+/// sample `n` was heard `n / RATE` after the start, less `HEARD_BEHIND`.
+///
+/// No lining up with the picture here, unlike `run_clock`: the recorder stamps
+/// frames and samples from the same clock, so there's nothing to estimate.
+pub fn run_mixer(mix: Mix, stop: &AtomicBool, mut sink: impl FnMut(Instant, &[f32]) -> bool) {
+    for s in [&mix.game, &mix.mic].into_iter().flatten() {
+        s.queue.lock().unwrap().clear();
+    }
+    let six = mix.channels() == 6;
+    let start = Instant::now();
+    let mut written: u64 = 0;
+    let (mut gs, mut ms) = (PullState::default(), PullState::default());
+    let (mut g, mut m) = (Vec::new(), Vec::new());
+    let mut out: Vec<f32> = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+        let target = (start.elapsed().as_secs_f64() * RATE as f64) as u64;
+        if target <= written {
+            continue;
+        }
+        // A gap this long means the PC slept. Give up rather than fill it with
+        // silence: the recorder starts over (picture and sound) after one.
+        if target - written > RATE as u64 * 5 {
+            break;
+        }
+        let n = (target - written) as usize;
+        pull(mix.game.as_deref(), &mut gs, n, &mut g);
+        pull(mix.mic.as_deref(), &mut ms, n, &mut m);
+        out.clear();
+        for (a, b) in g.iter().zip(&m) {
+            let ga = [a[0] * mix.game_volume, a[1] * mix.game_volume];
+            let mb = [b[0] * mix.mic_volume, b[1] * mix.mic_volume];
+            out.extend_from_slice(&[(ga[0] + mb[0]).clamp(-1.0, 1.0), (ga[1] + mb[1]).clamp(-1.0, 1.0)]);
+            if six {
+                out.extend_from_slice(&[ga[0].clamp(-1.0, 1.0), ga[1].clamp(-1.0, 1.0), mb[0].clamp(-1.0, 1.0), mb[1].clamp(-1.0, 1.0)]);
+            }
+        }
+        written += n as u64;
+        if !sink(start, &out) {
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

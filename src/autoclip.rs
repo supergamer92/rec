@@ -5,9 +5,11 @@
 //! Rainbow Six Siege has no event API, so (like Medal) we look at the screen, and
 //! every kill is double-checked (see `killfeed`): two of the red kill marker on the
 //! crosshair, the "+100" in the score feed and the "Kill" under it must agree. While
-//! Siege is the focused window we run two tiny captures: the crosshair square (64x64
+//! Siege is the focused window we watch two small areas: the crosshair square (64x64
 //! at 30 fps) and the score feed (4 looks a second, read with Windows' text
-//! recognition). Nothing runs while Siege isn't focused.
+//! recognition). Their pictures come out of the frames the built-in recorder
+//! already has (`engine::tap`); only when it isn't the one recording does each
+//! area get an ffmpeg capture of its own. Nothing runs while Siege isn't focused.
 //!
 //! Kills in the same round make one clip, from `before` seconds before the first
 //! kill to `after` seconds after the last. It's saved once the round is over (see
@@ -15,6 +17,7 @@
 //! that round's footage.
 
 use crate::config::Config;
+use crate::engine::tap;
 use crate::job::Job;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -241,19 +244,52 @@ struct Region {
     height: i32,
 }
 
+/// Where a watcher's pictures of the screen come from.
+enum Feed {
+    /// The recorder's own frames (`engine::tap`): no second capture of the screen.
+    Tap(tap::Handle),
+    /// An ffmpeg with a screen capture of its own, when the built-in recorder
+    /// isn't the one recording. With a monitor: only because the recorder wasn't
+    /// up yet when this started, and its frames are the better source once it is.
+    Process(Child, Option<isize>),
+}
+
+impl Feed {
+    fn exited(&mut self) -> bool {
+        match self {
+            Feed::Tap(h) => h.ended(),
+            Feed::Process(c, _) => matches!(c.try_wait(), Ok(Some(_))),
+        }
+    }
+
+    fn stop(&mut self) {
+        match self {
+            Feed::Tap(h) => h.stop(),
+            Feed::Process(c, _) => {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    /// Runs its own capture, and no longer needs to.
+    fn outdated(&self) -> bool {
+        matches!(self, Feed::Process(_, Some(hmon)) if tap::recording(*hmon))
+    }
+}
+
 struct Detector {
-    child: Child,
+    main: Feed,
     /// Captures the score feed for the kill double check (None: crosshair only).
-    feed: Option<Child>,
+    feed: Option<Feed>,
     region: Region,
     started: Instant,
 }
 
 impl Detector {
     fn stop(mut self) {
-        for c in std::iter::once(&mut self.child).chain(self.feed.as_mut()) {
-            let _ = c.kill();
-            let _ = c.wait();
+        for f in std::iter::once(&mut self.main).chain(self.feed.as_mut()) {
+            f.stop();
         }
     }
 }
@@ -415,9 +451,8 @@ fn controller(
         // CS2 needs no screen watching.
         let target = target.filter(|r| r.title != crate::games::Title::Cs2);
         if let Some(d) = &mut det {
-            let exited = matches!(d.child.try_wait(), Ok(Some(_)))
-                || d.feed.as_mut().is_some_and(|f| matches!(f.try_wait(), Ok(Some(_))));
-            let moved = target.is_some_and(|r| r != d.region);
+            let exited = d.main.exited() || d.feed.as_mut().is_some_and(Feed::exited);
+            let moved = target.is_some_and(|r| r != d.region) || d.main.outdated() || d.feed.as_ref().is_some_and(Feed::outdated);
             let idle = last_seen.elapsed() > Duration::from_secs(15);
             if exited || moved || idle {
                 if exited && d.started.elapsed() < Duration::from_secs(5) {
@@ -452,7 +487,8 @@ fn controller(
                             (crate::games::Title::Siege, false) => " (crosshair only)",
                             _ => " (kill feed)",
                         };
-                        crate::log!("auto clip: watching {} {region:?}{how}", region.title.name());
+                        let from = if matches!(d.main, Feed::Tap(_)) { ", from the recorder's own frames" } else { "" };
+                        crate::log!("auto clip: watching {} {region:?}{how}{from}", region.title.name());
                         rounds.set_game(region.title);
                         if region.title != crate::games::Title::Siege {
                             // The tuning dumps are Siege crosshair frames only.
@@ -532,13 +568,9 @@ fn start_detector(
     shared: Arc<Shared>,
 ) -> Option<Detector> {
     let output = r.output.unwrap_or(monitor);
-    let graph = format!(
-        "{},hwdownload,format=bgra,scale={N}:{N}:flags=area,format=rgb24",
-        crate::recorder::grab(output, FPS, false, Some((r.x, r.y, r.side, r.side)))
-    );
-    let mut child = spawn_grab(ffmpeg, &graph).map_err(|e| crate::log!("auto clip: can't start detector: {e}")).ok()?;
-    job.assign(&child);
-    let mut out = child.stdout.take()?;
+    let (mut out, main) = frames(ffmpeg, job, output, (r.x, r.y, r.side, r.side), FPS, Some(N))
+        .map_err(|e| crate::log!("auto clip: can't start detector: {e}"))
+        .ok()?;
     let flashes = tx.clone();
     std::thread::spawn(move || {
         let mut frame = vec![0u8; N * N * 3];
@@ -562,16 +594,35 @@ fn start_detector(
     });
 
     let feed = read_feed.then(|| start_feed(ffmpeg, job, output, &r, tx)).flatten();
-    Some(Detector { child, feed, region: r, started: Instant::now() })
+    Some(Detector { main, feed, region: r, started: Instant::now() })
 }
 
-fn spawn_grab(ffmpeg: &Path, graph: &str) -> std::io::Result<Child> {
-    crate::recorder::ffmpeg_cmd(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", graph, "-f", "rawvideo", "-"])
+/// Pictures of `area` (x, y, width, height) of capture output `output`, `fps` a
+/// second, as one stream of bytes: BGRA, or with `shrink` that many pixels square
+/// of RGB. From the recorder's frames when the built-in engine is recording that
+/// monitor; otherwise from an ffmpeg capturing it a second time.
+fn frames(ffmpeg: &Path, job: &Job, output: u32, area: (i32, i32, i32, i32), fps: u32, shrink: Option<usize>) -> std::io::Result<(Box<dyn Read + Send>, Feed)> {
+    let mut later = None;
+    if let Some((hmon, _, _)) = crate::game::output_monitor(output) {
+        let a = tap::Area { x: area.0, y: area.1, w: area.2.max(0) as u32, h: area.3.max(0) as u32 };
+        match tap::open(hmon, a, fps, shrink.map(|n| n as u32)) {
+            Some((tap, handle)) => return Ok((Box::new(tap), Feed::Tap(handle))),
+            None => later = (!tap::recording(hmon)).then_some(hmon),
+        }
+    }
+    let mut graph = format!("{},hwdownload,format=bgra", crate::recorder::grab(output, fps, false, Some(area)));
+    if let Some(n) = shrink {
+        graph += &format!(",scale={n}:{n}:flags=area,format=rgb24");
+    }
+    let mut child = crate::recorder::ffmpeg_cmd(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &graph, "-f", "rawvideo", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn()?;
+    job.assign(&child);
+    let out = child.stdout.take().ok_or_else(|| std::io::Error::other("no pipe from ffmpeg"))?;
+    Ok((Box::new(out), Feed::Process(child, later)))
 }
 
 /// Watches another game (`games`): one capture of its watcher's area, looked at
@@ -583,10 +634,9 @@ fn start_watch(ffmpeg: &Path, job: &Job, r: Region, monitor: u32, mut watch: Box
     // On the monitor, kept inside it.
     let (x, y) = ((cx + ax).max(0), (cy + ay).max(0));
     let fps = watch.fps();
-    let graph = format!("{},hwdownload,format=bgra", crate::recorder::grab(output, fps, false, Some((x, y, aw, ah))));
-    let mut child = spawn_grab(ffmpeg, &graph).map_err(|e| crate::log!("auto clip: can't watch {}: {e}", r.title.name())).ok()?;
-    job.assign(&child);
-    let mut out = child.stdout.take()?;
+    let (mut out, main) = frames(ffmpeg, job, output, (x, y, aw, ah), fps, None)
+        .map_err(|e| crate::log!("auto clip: can't watch {}: {e}", r.title.name()))
+        .ok()?;
     let name = r.title.name();
     std::thread::spawn(move || {
         unsafe {
@@ -604,21 +654,20 @@ fn start_watch(ffmpeg: &Path, job: &Job, r: Region, monitor: u32, mut watch: Box
             }
         }
     });
-    Some(Detector { child, feed: None, region: r, started: Instant::now() })
+    Some(Detector { main, feed: None, region: r, started: Instant::now() })
 }
 
 /// Watches Siege's score feed and kill feed `killfeed::RATE` times a second, in one
 /// capture of the area around both: reads the score feed, and looks for new enemy
 /// rows in the kill feed (by shape and colour, which costs about a millisecond).
-fn start_feed(ffmpeg: &Path, job: &Job, output: u32, r: &Region, tx: Sender<Signal>) -> Option<Child> {
+fn start_feed(ffmpeg: &Path, job: &Job, output: u32, r: &Region, tx: Sender<Signal>) -> Option<Feed> {
     let (a, b) = (r.feed, r.rows);
     let (x, y) = (a.0.min(b.0), a.1.min(b.1));
     let w = ((a.0 + a.2).max(b.0 + b.2) - x) / 2 * 2;
     let h = ((a.1 + a.3).max(b.1 + b.3) - y) / 2 * 2;
-    let graph = format!("{},hwdownload,format=bgra", crate::recorder::grab(output, crate::killfeed::RATE, false, Some((x, y, w, h))));
-    let mut child = spawn_grab(ffmpeg, &graph).map_err(|e| crate::log!("auto clip: can't watch the score feed: {e}")).ok()?;
-    job.assign(&child);
-    let mut out = child.stdout.take()?;
+    let (mut out, feed) = frames(ffmpeg, job, output, (x, y, w, h), crate::killfeed::RATE, None)
+        .map_err(|e| crate::log!("auto clip: can't watch the score feed: {e}"))
+        .ok()?;
     let game_h = r.height as f32;
     let row_end = (r.row_end - b.0) as f32;
     // Each area's place inside the capture.
@@ -663,7 +712,7 @@ fn start_feed(ffmpeg: &Path, job: &Job, output: u32, r: &Region, tx: Sender<Sign
             }
         }
     });
-    Some(child)
+    Some(feed)
 }
 
 /// Debug: runs a recorded video through the detector exactly as live play would go:

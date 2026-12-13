@@ -1,4 +1,6 @@
-//! Runs ffmpeg as the capture+encode engine.
+//! Keeps the recording going, whoever does it: Rec's own engine (`engine`, on
+//! NVIDIA cards) or an ffmpeg child (everything else, and the fallback if the
+//! engine can't start). The rest of this is about the ffmpeg way.
 //!
 //! Pipeline: screen capture (frames stay in GPU memory as D3D11 textures) ->
 //! hardware encoder (NVENC / AMF / QSV) -> 2s MPEG-TS chunks on disk. The CPU never
@@ -195,6 +197,49 @@ fn build_args(cfg: &Config, encoder: &str, output: u32, audio_channels: Option<u
     a
 }
 
+/// Should the built-in engine record (rather than an ffmpeg child)? It does
+/// H.264 on NVIDIA cards; `engine = "ffmpeg"` (or REC_ENGINE=ffmpeg) turns it off.
+pub fn native_engine(cfg: &Config, encoder: &str) -> bool {
+    let off = |v: &str| v.eq_ignore_ascii_case("ffmpeg");
+    encoder == "h264_nvenc" && !off(&cfg.engine) && !std::env::var("REC_ENGINE").is_ok_and(|v| off(&v)) && crate::engine::supported()
+}
+
+/// Whatever is doing the recording.
+enum Runner {
+    Ffmpeg(Child),
+    Native(crate::engine::Engine),
+}
+
+impl Runner {
+    /// Stops it. The engine finishes its last chunk; ffmpeg is cut off mid-chunk.
+    fn kill(&mut self) {
+        match self {
+            Runner::Ffmpeg(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Runner::Native(engine) => engine.stop(),
+        }
+    }
+
+    /// Why it ended, if it has ended by itself.
+    fn exited(&mut self) -> Option<String> {
+        match self {
+            Runner::Ffmpeg(child) => match child.try_wait() {
+                Ok(Some(st)) => Some(format!("ffmpeg exited ({st})")),
+                Ok(None) => None,
+                Err(e) => Some(format!("lost track of ffmpeg: {e}")),
+            },
+            Runner::Native(engine) => engine.finished(),
+        }
+    }
+
+    /// Not recording because the screen is still (the engine does that itself).
+    fn paused(&self) -> bool {
+        matches!(self, Runner::Native(engine) if engine.paused())
+    }
+}
+
 enum Restart {
     Failed(String),
     /// No game running (record_only_in_games): stop until one starts.
@@ -293,6 +338,9 @@ pub fn supervise(
     let mut output = cfg.monitor;
     let mut follow = Follow::default();
     let mut gate = GameGate::default();
+    // The built-in engine, until it fails to start a few times in a row.
+    let mut native = native_engine(&cfg, &encoder);
+    let mut native_fails = 0u32;
     PAUSED.store(false, Ordering::Relaxed);
     let gated = |gate: &mut GameGate| cfg.record_only_in_games && buffer.recording().is_none() && !gate.tick();
     while !stop.load(Ordering::Relaxed) {
@@ -309,6 +357,29 @@ pub fn supervise(
             crate::log!("game running: recording");
         }
         let start_index = buffer.next_index();
+        let capture_lost = Arc::new(AtomicBool::new(false));
+        let feeder_stop = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let mut runner = if native {
+            let Some((hmon, _, _)) = crate::game::output_monitor(output) else {
+                crate::log!("monitor {output} not found");
+                output = cfg.monitor;
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            };
+            let params = crate::engine::Params {
+                hmon,
+                fps: cfg.fps,
+                cursor: cfg.draw_mouse,
+                quality: cfg.quality,
+                segment_seconds: cfg.segment_seconds,
+                audio_offset_ms: cfg.audio_offset_ms,
+            };
+            let engine = crate::engine::Engine::start(params, buffer.dir.clone(), start_index, audio.clone());
+            buffer.set_engine(Some(engine.control()));
+            crate::log!("recording monitor {output} with the built-in engine");
+            Runner::Native(engine)
+        } else {
         let args = build_args(&cfg, &encoder, output, audio.as_ref().map(Mix::channels), &buffer, start_index);
         let mut cmd = ffmpeg_cmd(&ffmpeg);
         cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS)
@@ -326,10 +397,8 @@ pub fn supervise(
             }
         };
         job.assign(&child);
-        let started = Instant::now();
         crate::log!("recording monitor {output} with {encoder}");
 
-        let capture_lost = Arc::new(AtomicBool::new(false));
         if let Some(stderr) = child.stderr.take() {
             let lost = capture_lost.clone();
             std::thread::spawn(move || {
@@ -365,12 +434,14 @@ pub fn supervise(
                 }
             });
         }
-        let feeder_stop = Arc::new(AtomicBool::new(false));
         if let (Some(mix), Some(stdin)) = (audio.clone(), child.stdin.take()) {
             let (fs, vs) = (feeder_stop.clone(), video_start.clone());
             std::thread::spawn(move || audio::run_feeder(mix, stdin, fs, vs));
         }
+        Runner::Ffmpeg(child)
+        };
 
+        let ran_native = native;
         let mut last_tick = Instant::now();
         let mut newest = None;
         let mut progress_at = Instant::now();
@@ -378,23 +449,20 @@ pub fn supervise(
         let mut woke: Option<Instant> = None;
         let reason = loop {
             if stop.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                // The chunk being written was cut off mid-way; don't let a later
-                // session (settings reload keeps the buffer) join a broken file.
-                if let Some((_, p)) = buffer.segments().last().filter(|(i, _)| *i >= start_index) {
+                runner.kill();
+                // ffmpeg's chunk was cut off mid-way; don't let a later session
+                // (settings reload keeps the buffer) join a broken file. (The
+                // engine finishes its chunk.)
+                if let Some((_, p)) = buffer.segments().last().filter(|(i, _)| !native && *i >= start_index) {
                     let _ = std::fs::remove_file(p);
                 }
                 break None;
             }
-            match child.try_wait() {
-                Ok(Some(st)) => break Some(Restart::Failed(format!("ffmpeg exited ({st})"))),
-                Ok(None) => {}
-                Err(e) => break Some(Restart::Failed(format!("lost track of ffmpeg: {e}"))),
+            if let Some(why) = runner.exited() {
+                break Some(Restart::Failed(why));
             }
             if capture_lost.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
+                runner.kill();
                 break Some(Restart::Failed("screen capture was interrupted".into()));
             }
             if last_tick.elapsed() >= Duration::from_secs(1) {
@@ -405,7 +473,7 @@ pub fn supervise(
                 // reset: DXGI_ERROR_ACCESS_LOST) ffmpeg may keep running on audio alone
                 // and stop producing chunks. If no new chunk shows up in time, restart.
                 let n = buffer.segments().last().map(|(i, _)| *i);
-                if n != newest {
+                if n != newest || runner.paused() {
                     newest = n;
                     progress_at = Instant::now();
                     woke = None;
@@ -419,7 +487,9 @@ pub fn supervise(
                 // footage every ~13 s. So the clock only runs from the first keyboard or
                 // mouse input after the last chunk (a moving cursor alone makes frames):
                 // input and still nothing for that long means it really is stuck.
-                let wgc = WGC.get().copied().unwrap_or(false);
+                // (The engine fills a still screen with repeats itself, and says so when
+                // it pauses for a long one, so for it no chunks otherwise means stuck.)
+                let wgc = !native && WGC.get().copied().unwrap_or(false);
                 let since_input = Duration::from_millis(crate::winutil::ms_since_input() as u64);
                 if woke.is_none() && since_input < progress_at.elapsed() {
                     woke = Instant::now().checked_sub(since_input);
@@ -431,26 +501,22 @@ pub fn supervise(
                 // waits for the first frame) has nothing to fill.
                 let long_still = wgc && made && progress_at.elapsed() > Duration::from_secs(30);
                 if long_still && waited <= grace {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    runner.kill();
                     break Some(Restart::Still);
                 }
                 if progress_at.elapsed() > grace && waited > grace {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    runner.kill();
                     break Some(Restart::Failed("capture stalled".into()));
                 }
 
                 if gated(&mut gate) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    runner.kill();
                     break Some(Restart::Idle);
                 }
 
                 if cfg.follow_game {
                     if let Some(to) = follow.tick(output, cfg.monitor) {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        runner.kill();
                         output = to;
                         break Some(Restart::Switch(to));
                     }
@@ -474,6 +540,8 @@ pub fn supervise(
             std::thread::sleep(Duration::from_millis(200));
         };
         feeder_stop.store(true, Ordering::Relaxed);
+        buffer.set_engine(None);
+        drop(runner);
 
         if let Some(reason) = reason {
             let wait = match reason {
@@ -487,6 +555,17 @@ pub fn supervise(
                     Duration::ZERO
                 }
                 Restart::Failed(why) => {
+                    // The engine not getting going (a driver it can't work with)
+                    // mustn't mean no recording: ffmpeg takes over for this session.
+                    if native {
+                        native_fails = if started.elapsed() > Duration::from_secs(30) { 0 } else { native_fails + 1 };
+                        if native_fails >= 3 {
+                            crate::log!("the built-in engine keeps failing ({why}); recording through ffmpeg instead");
+                            native = false;
+                            // Its chunks and ffmpeg's don't join into one clip.
+                            buffer.drop_before(buffer.next_index());
+                        }
+                    }
                     fails = if started.elapsed() > Duration::from_secs(30) { 1 } else { fails + 1 };
                     let wait = Duration::from_millis(if fails > 3 { 5000 } else { 300 });
                     crate::log!("{why}; restarting in {}ms", wait.as_millis());
@@ -494,8 +573,9 @@ pub fn supervise(
                 }
             };
             // Keep the buffer: the clip you're about to take may be in it. The chunk
-            // that was being written when capture died may be truncated, so drop it.
-            if let Some(last) = buffer.segments().last().filter(|(i, _)| *i >= start_index) {
+            // ffmpeg was writing when capture died may be truncated, so drop it.
+            // (`native` may just have been turned off: `ran_native` is this run's.)
+            if let Some(last) = buffer.segments().last().filter(|(i, _)| !ran_native && *i >= start_index) {
                 let _ = std::fs::remove_file(&last.1);
             }
             if let Some((old_last, _)) = buffer.segments().last() {

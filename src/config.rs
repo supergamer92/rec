@@ -26,6 +26,9 @@ pub struct Config {
     /// "auto", or a specific ffmpeg encoder: h264_nvenc, hevc_nvenc, av1_nvenc,
     /// h264_amf, hevc_amf, h264_qsv, hevc_qsv, libx264.
     pub encoder: String,
+    /// What does the recording: "auto" uses Rec's built-in engine where it can
+    /// (NVIDIA cards, h264_nvenc) and ffmpeg otherwise; "ffmpeg" always uses ffmpeg.
+    pub engine: String,
     /// Constant-quality level (lower = better quality, bigger files). ~18-28 is sane.
     pub quality: u32,
     /// Which monitor to capture (0 = primary).
@@ -93,6 +96,7 @@ impl Default for Config {
             clip_height: 0,
             fps: 60,
             encoder: "auto".into(),
+            engine: "auto".into(),
             quality: 23,
             monitor: 0,
             follow_game: true,
