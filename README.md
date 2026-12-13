@@ -100,13 +100,15 @@ The two save times were measured separately: the first in the running app on the
 - **A recording looks or sounds wrong on an NVIDIA card.** Settings > Capture > Recorder > ffmpeg switches from Rec's own recorder to FFmpeg. Please report it too.
 - **"Not recording" in the clips window.** Rec isn't running: press Start there, or start Rec from the Start menu.
 - **Nothing saves on the desktop.** With Only While Gaming on, Rec records only while a game is running.
-- **Anything else.** Settings > Help > Report a Problem. The log is at `%APPDATA%\Rec\rec.log`, and settings are in `%APPDATA%\Rec\config.toml`.
+- **Anything else.** Settings > Help > Report a Problem, or [open an issue](https://github.com/supergamer92/rec/issues) here. The log is at `%APPDATA%\Rec\rec.log`, and settings are in `%APPDATA%\Rec\config.toml`.
 
 ## Building it yourself
 
 You need [Rust](https://rustup.rs) (stable, the MSVC toolchain) and `ffmpeg.exe` 8.0 or newer on your PATH.
 
 ```
+git clone https://github.com/supergamer92/rec
+cd rec
 cargo build --release
 target\release\rec.exe
 ```
@@ -117,7 +119,7 @@ FFmpeg makes the clips window's thumbnails, trims, Discord copies and smaller cl
 |---|---|
 | `cargo test` | The tests. Many need a real screen, a sound device and FFmpeg, and the recorder's need an NVIDIA card |
 | `tools\package.ps1` | Builds the installer, `dist\Rec Setup.exe`, with FFmpeg inside |
-| `tools\release.ps1` | Publishes the installer as a GitHub release, which installed copies update from |
+| `tools\release.ps1` | Publishes the installer as a GitHub release in [rec-releases](https://github.com/supergamer92/rec-releases), which installed copies update from |
 | `tools\notices.ps1` | Rewrites `THIRD-PARTY-NOTICES.md` after dependencies change |
 | `tools\screenshots.ps1` | Retakes this page's pictures of the clips window, with a made-up library |
 

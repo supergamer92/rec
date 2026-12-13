@@ -23,8 +23,8 @@ use std::time::Duration;
 
 /// owner/name of the public repo whose releases are the updates.
 pub const REPO: &str = "supergamer92/rec-releases";
-/// Where problems are reported.
-pub const ISSUES: &str = "https://github.com/supergamer92/rec-releases/issues/new";
+/// Where problems are reported: the report form in the repo that has the source.
+pub const ISSUES: &str = "https://github.com/supergamer92/rec/issues/new?template=bug_report.yml";
 /// The release asset to download (spaces in uploaded names become dots on GitHub,
 /// so the release script uploads it under this name).
 const ASSET: &str = "Rec-Setup.exe";

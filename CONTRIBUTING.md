@@ -53,4 +53,5 @@ Don't pass a switch to a release build to see whether it exists: a switch `rec.e
 ## Making a release
 
 1. Raise `version` in `Cargo.toml` and add the version to `CHANGELOG.md`.
-2. `tools\release.ps1 -Notes "What's new"` builds the installer and publishes it as a GitHub release. Installed copies pick it up within a few hours.
+2. `tools\release.ps1 -Notes "What's new"` builds the installer and publishes it as a GitHub release in `supergamer92/rec-releases`, the installers-only repo. Installed copies pick it up within a few hours.
+3. Tag the commit it was built from (`git tag v0.3.0`, `git push --tags`).

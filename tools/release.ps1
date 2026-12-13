@@ -1,7 +1,7 @@
 # Publishes a new version: builds "Rec Setup.exe" (tools\package.ps1) and uploads it
 # as a GitHub release of the public installers-only repo that installed copies of
 # Rec check for updates (update::REPO in src\update.rs). Only the installer is
-# uploaded; the source code stays here.
+# uploaded there; the source code has its own repo (github.com/supergamer92/rec).
 #
 # Once: install the GitHub CLI and sign in (gh auth login).
 # Each release: raise `version` in Cargo.toml, then
